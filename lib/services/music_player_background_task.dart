@@ -130,6 +130,8 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
 
   AppLocalizations? _appLocalizations;
 
+  /// Diagnostic URI log counter — only the first few stream URLs are logged.
+
   late final AudioPlayer _player;
   late final AudioPipeline _audioPipeline;
   late final List<AndroidAudioEffect> _androidAudioEffects;
@@ -283,7 +285,13 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
   /// platform. media_kit does not implement the ExoPlayer-only
   /// setAndroidAudioAttributes(), so ExoPlayer-specific session settings must
   /// be skipped there to avoid UnimplementedError at startup.
-  static bool get _useMediaKit => Platform.isWindows || Platform.isLinux || Platform.isAndroid;
+  ///
+  /// Android is intentionally back on the native ExoPlayer backend: official
+  /// Android libmpv cannot open Jellyfin's HLS transcodes (fMP4 -> "Failed to
+  /// recognize file format"), which broke normal transcoding for everyone.
+  /// APE/ALAC are instead handled by asking Jellyfin to transcode them to FLAC
+  /// (see _trackUri), which ExoPlayer plays natively. Desktop keeps libmpv.
+  static bool get _useMediaKit => Platform.isWindows || Platform.isLinux;
 
   static Future<void> configureAudioSession() async {
     final session = await AudioSession.instance;
@@ -315,10 +323,17 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
     final useMediaKit = _useMediaKit;
     if (useMediaKit) {
       _audioServiceBackgroundTaskLogger.info("Initializing media-kit (${Platform.operatingSystem})");
-      JustAudioMediaKit.title = "Finamp";
-      // prefetchPlaylist is documented as highly experimental. On Android it
-      // prevented playback from starting altogether in earlier builds, so keep
-      // it desktop-only.
+      JustAudioMediaKit.title = "FinampD";
+      // Jellyfin transcoding is delivered as HLS (main.m3u8). libmpv exposes an
+      // hls:// wrapper protocol for nested playlists, so allow it explicitly in
+      // addition to the default http/https set.
+      JustAudioMediaKit.protocolWhitelist = [
+        ...JustAudioMediaKit.protocolWhitelist,
+        "hls",
+      ];
+      // HLS keeps a single transcode session per playSessionId, so the next
+      // track is already warm without libmpv playlist prefetch. Keep prefetch
+      // disabled on Android (it was experimental and caused start failures).
       JustAudioMediaKit.prefetchPlaylist = !Platform.isAndroid;
       JustAudioMediaKit.bufferSize = FinampSettingsHelper.finampSettings.bufferSizeMegabytes * 1024 * 1024;
       JustAudioMediaKit.ensureInitialized(
@@ -326,7 +341,8 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
         windows: Platform.isWindows,
         macOS: false,
         iOS: false,
-        android: Platform.isAndroid,
+        // Android stays on ExoPlayer; only desktop uses libmpv.
+        android: false,
       );
     }
 
@@ -584,13 +600,15 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
       for (final queueItem in queueItems) {
         audioSources.add(await _queueItemToAudioSource(queueItem));
       }
-      return await _player.setAudioSources(
+
+      final result = await _player.setAudioSources(
         audioSources,
         preload: preload,
         initialIndex: initialIndex,
         initialPosition: initialPosition,
         shuffleOrder: shuffleOrder,
       );
+      return result;
     } on PlayerException catch (e) {
       _audioServiceBackgroundTaskLogger.severe("Player error code ${e.code}: ${e.message}");
       GlobalSnackbar.error(e);
@@ -1413,12 +1431,6 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
           final trackUri = await _trackUri(queueItem.item, addToken: true);
           return AudioSource.uri(trackUri, tag: queueItem);
         }
-
-        // if (queueItem.item.extras!["shouldTranscode"] == true) {
-        //   return HlsAudioSource(trackUri, tag: queueItem);
-        // } else {
-        //   return AudioSource.uri(trackUri, tag: queueItem);
-        // }
       }
     } else {
       // We have to deserialise this because Dart is stupid and can't handle
@@ -1454,15 +1466,59 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
     // // indicate which play session this stream belongs to, this will be referenced when reporting playback progress
     // queryParameters["PlaySessionId"] = _order.id; //!!! this currently breaks transcoding for some reason
 
-    if (mediaItem.extras!["shouldTranscode"] as bool) {
-      builtPath.addAll(["Audio", mediaItem.extras!["itemJson"]["Id"] as String, "main.m3u8"]);
+    final itemJson = mediaItem.extras!["itemJson"] as Map<dynamic, dynamic>;
+    final itemId = itemJson["Id"] as String;
+
+    // ExoPlayer (Android's native backend) cannot decode APE (Monkey's Audio)
+    // or ALAC (Apple Lossless). Everything else is left completely untouched.
+    // For just these two codecs, ask Jellyfin to transcode to lossless FLAC via
+    // the progressive /stream endpoint. ExoPlayer plays FLAC natively, and the
+    // transcode is lossless so no audio quality is lost.
+    final container = (itemJson["Container"] as String?)?.toLowerCase();
+    final codecs = <String>[];
+    // Codec lives in MediaSources[].MediaStreams[] in the serialized item
+    // (BaseItemDto has no top-level MediaStreams); also check the top level for
+    // safety. APE is detected by container, ALAC by its audio-stream codec.
+    void collectCodecs(List<dynamic>? streams) {
+      if (streams == null) return;
+      for (final s in streams) {
+        if (s is Map) {
+          final c = s["Codec"] as String?;
+          if (c != null && !codecs.contains(c.toLowerCase())) codecs.add(c.toLowerCase());
+        }
+      }
+    }
+
+    collectCodecs(itemJson["MediaStreams"] as List<dynamic>?);
+    final mediaSources = itemJson["MediaSources"] as List<dynamic>?;
+    if (mediaSources != null) {
+      for (final src in mediaSources) {
+        if (src is Map) collectCodecs(src["MediaStreams"] as List<dynamic>?);
+      }
+    }
+    final isApe = container == "ape" || codecs.contains("ape");
+    final isAlac = codecs.contains("alac") || container == "alac";
+
+    if (isApe || isAlac) {
+      builtPath.addAll(["Audio", itemId, "stream"]);
+      queryParameters.addAll({
+        "audioCodec": "flac",
+        "container": "flac",
+        "audioSampleRate": "44100",
+        // No audioBitRate: FLAC is lossless, so a bitrate would be meaningless.
+      });
+      _audioServiceBackgroundTaskLogger.info(
+        "Force FLAC transcode for ${isApe ? "APE" : "ALAC"} item $itemId (container=$container, codecs=$codecs)",
+      );
+    } else if (mediaItem.extras!["shouldTranscode"] as bool) {
+      // Everything else keeps upstream Finamp's behaviour: HLS main.m3u8 with
+      // the format from settings. ExoPlayer handles Jellyfin's HLS transcodes
+      // correctly (single ffmpeg per session -> only the first track is slow).
+      builtPath.addAll(["Audio", itemId, "main.m3u8"]);
 
       queryParameters.addAll({
         "audioCodec": FinampSettingsHelper.finampSettings.transcodingStreamingFormat.codec,
         "playSessionId": mediaItem.extras!["playSessionId"] as String? ?? "",
-        // Ideally we'd switch between 44.1/48kHz depending on the source is,
-        // realistically it doesn't matter too much
-        // default to 44100, only use 48000 for opus because opus doesn't support 44100
         "audioSampleRate": FinampSettingsHelper.finampSettings.transcodingStreamingFormat.sampleRate.toString(),
         "segmentContainer": FinampSettingsHelper.finampSettings.transcodingStreamingFormat.container,
       });
@@ -1479,10 +1535,10 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
         queryParameters.addAll({"maxAudioChannels": "2"});
       }
     } else {
-      builtPath.addAll(["Items", mediaItem.extras!["itemJson"]["Id"] as String, "File"]);
+      builtPath.addAll(["Items", itemId, "File"]);
     }
 
-    return Uri(
+    final builtUri = Uri(
       host: parsedBaseUrl.host,
       port: parsedBaseUrl.port,
       scheme: parsedBaseUrl.scheme,
@@ -1490,6 +1546,7 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
       pathSegments: builtPath,
       queryParameters: queryParameters,
     );
+    return builtUri;
   }
 
   @override

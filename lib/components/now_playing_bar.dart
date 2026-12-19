@@ -533,18 +533,23 @@ class NowPlayingBar extends ConsumerWidget {
           child: Consumer(
             builder: (context, ref, child) {
               ref.listen(currentTrackMetadataProvider, (metadataOrNull, metadata) {}); // keep provider alive
-              return StreamBuilder<FinampQueueInfo?>(
-                stream: queueService.getQueueStream(),
-                initialData: queueService.getQueue(),
-                builder: (context, snapshot) {
-                  if (snapshot.hasData && snapshot.data!.saveState.isRestoring && !usingPlayerSplitScreen) {
-                    return buildLoadingQueueBar(ref, snapshot.data!.saveState);
-                  } else if (snapshot.hasData && snapshot.data!.currentTrack != null && !usingPlayerSplitScreen) {
-                    return buildNowPlayingBar(ref, snapshot.data!.currentTrack!);
-                  } else {
-                    return const SizedBox.shrink();
-                  }
-                },
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  StreamBuilder<FinampQueueInfo?>(
+                    stream: queueService.getQueueStream(),
+                    initialData: queueService.getQueue(),
+                    builder: (context, snapshot) {
+                      if (snapshot.hasData && snapshot.data!.saveState.isRestoring && !usingPlayerSplitScreen) {
+                        return buildLoadingQueueBar(ref, snapshot.data!.saveState);
+                      } else if (snapshot.hasData && snapshot.data!.currentTrack != null && !usingPlayerSplitScreen) {
+                        return buildNowPlayingBar(ref, snapshot.data!.currentTrack!);
+                      } else {
+                        return const SizedBox.shrink();
+                      }
+                    },
+                  ),
+                ],
               );
             },
           ),

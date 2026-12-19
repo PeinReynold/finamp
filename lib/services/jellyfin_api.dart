@@ -16,7 +16,12 @@ import 'jellyfin_api_helper.dart';
 
 part 'jellyfin_api.chopper.dart';
 
-const String defaultFields = "ChildCount,DateCreated,DateLastMediaAdded,Etag,Genres,ParentId,ProviderIds,Tags,SortName";
+// MediaSources is required so the audio stream codec (e.g. alac) is present in
+// BaseItemDto.MediaSources[].MediaStreams[]. Without it, ALAC tracks cannot be
+// detected for the lossless-FLAC transcode workaround in
+// music_player_background_task.dart (their Container is the generic
+// "mov,mp4,m4a,..." and gives no hint about the codec).
+const String defaultFields = "ChildCount,DateCreated,DateLastMediaAdded,Etag,Genres,ParentId,ProviderIds,Tags,SortName,MediaSources";
 
 @ChopperApi()
 abstract class JellyfinApi extends ChopperService {

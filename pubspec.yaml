@@ -15,7 +15,7 @@ publish_to: "none" # Remove this line if you wish to publish to pub.dev
 # In iOS, build-name is used as CFBundleShortVersionString while build-number used as CFBundleVersion.
 # Read more about iOS versioning at
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
-version: 1.4.1+208
+version: 1.4.13+220
 
 environment:
   sdk: ^3.9.0
@@ -39,10 +39,11 @@ dependencies:
       url: https://github.com/finamp-app/just_audio.git
       ref: 10f7a32c85cc07e6669a18263aaf8d1153b2ba31
       path: just_audio
+  # Local copy of Komodo5197/just_audio_media_kit (feat/queue-shuffle), patched
+  # to raise mpv's hardcoded network-timeout from 5s to 30s so slow Jellyfin
+  # transcodes (first-byte > 5s) don't fail with "Failed to open URL".
   just_audio_media_kit:
-    git:
-      url: https://github.com/Komodo5197/just_audio_media_kit.git
-      ref: feat/queue-shuffle
+    path: packages/just_audio_media_kit
 
   media_kit_libs_linux: ^1.2.1
   # Android: bundle libmpv (with FFmpeg) so APE/ALAC and other formats that

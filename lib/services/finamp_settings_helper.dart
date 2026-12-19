@@ -157,6 +157,7 @@ class FinampSettingsHelper {
 
     finampSettingsTemp.shouldTranscode = DefaultSettings.shouldTranscode;
     finampSettingsTemp.transcodeOnCellularOnly = DefaultSettings.transcodeOnCellularOnly;
+    finampSettingsTemp.losslessTranscodeApeAlac = DefaultSettings.losslessTranscodeApeAlac;
     FinampSetters.setTranscodeBitrate(DefaultSettings.transcodeBitrate);
     finampSettingsTemp.transcodingStreamingFormat = DefaultSettings.transcodingStreamingFormat;
     finampSettingsTemp.shouldTranscodeDownloads = DefaultSettings.shouldTranscodeDownloads;

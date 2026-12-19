@@ -171,6 +171,8 @@
     "enableTranscodingSubtitle": "音乐流将由服务器转码。",
     "transcodeOnCellularOnly": "蜂窝网络使用转码，Wi-Fi 下源码播放",
     "transcodeOnCellularOnlySubtitle": "仅在启用转码时生效：移动数据下由服务器转码，连接 Wi-Fi 或有线网络时直接播放原始文件。",
+    "losslessTranscodeApeAlac": "无损转码（APE/ALAC）",
+    "losslessTranscodeApeAlacSubtitle": "将 APE 和 ALAC 文件由服务器转成无损 FLAC，以便在本机播放。如果您的设备能原生支持这两种格式，可关闭此开关直接播放原始文件。",
     "music": "音乐",
     "internalExternalIpExplanation": "如果您希望能够远程访问您的 Jellyfin 服务器，则需要使用您的外部 IP。\n\n如果您的服务器位于 HTTP 端口 (80/443) 上，则不必指定端口。 \n\n如果URL正确，你应该能在输入框下方看到弹出的服务器信息。",
     "@internalExternalIpExplanation": {

@@ -491,7 +491,10 @@ class FinampSettingsAdapter extends TypeAdapter<FinampSettings> {
       ..playerQueueLimit = (fields[166] as num?)?.toInt()
       ..transcodeOnCellularOnly = fields[167] == null
           ? false
-          : fields[167] as bool;
+          : fields[167] as bool
+      ..losslessTranscodeApeAlac = fields[168] == null
+          ? true
+          : fields[168] as bool;
   }
 
   @override
@@ -809,7 +812,9 @@ class FinampSettingsAdapter extends TypeAdapter<FinampSettings> {
       ..writeByte(166)
       ..write(obj.playerQueueLimit)
       ..writeByte(167)
-      ..write(obj.transcodeOnCellularOnly);
+      ..write(obj.transcodeOnCellularOnly)
+      ..writeByte(168)
+      ..write(obj.losslessTranscodeApeAlac);
   }
 
   @override

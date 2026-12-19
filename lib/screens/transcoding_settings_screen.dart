@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:finamp/components/SettingsScreen/finamp_settings_dropdown.dart';
 import 'package:finamp/components/TranscodingSettingsScreen/bitrate_selector.dart';
 import 'package:finamp/components/TranscodingSettingsScreen/cellular_transcode_switch.dart';
+import 'package:finamp/components/TranscodingSettingsScreen/lossless_transcode_switch.dart';
 import 'package:finamp/components/TranscodingSettingsScreen/transcode_switch.dart';
 import 'package:finamp/components/finamp_app_bar_back_button.dart';
 import 'package:finamp/l10n/app_localizations.dart';
@@ -37,6 +38,7 @@ class _TranscodingSettingsScreenState extends State<TranscodingSettingsScreen> {
         children: [
           const TranscodeSwitch(),
           const CellularTranscodeSwitch(),
+          const LosslessTranscodeSwitch(),
           const StreamingTranscodingFormatDropdownListTile(),
           const BitrateSelector(),
           Divider(),

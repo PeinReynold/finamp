@@ -461,6 +461,8 @@
     "enableTranscodingSubtitle": "Transcodes music streams on the server side.",
     "transcodeOnCellularOnly": "Transcode on Cellular, Direct Play on Wi-Fi",
     "transcodeOnCellularOnlySubtitle": "Only used while transcoding is enabled: mobile data is transcoded by the server, while Wi-Fi and Ethernet play the original files.",
+    "losslessTranscodeApeAlac": "Lossless Transcode (APE/ALAC)",
+    "losslessTranscodeApeAlacSubtitle": "Transcode APE and ALAC files to lossless FLAC so they can play on this device. Turn off to direct-play the original file if your device supports these formats natively.",
     "bitrate": "Bitrate",
     "bitrateSubtitle": "A higher bitrate gives higher quality audio at the cost of higher bandwidth. Does not apply to lossless codecs, e.g. FLAC",
     "customLocation": "Custom Location",

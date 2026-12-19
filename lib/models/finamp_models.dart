@@ -125,6 +125,7 @@ class DefaultSettings {
   static const Color? accentColor = null;
   static const shouldTranscode = false;
   static const transcodeOnCellularOnly = false;
+  static const losslessTranscodeApeAlac = true;
   static const transcodeBitrate = 320000;
   static const androidStopForegroundOnPause = true;
   static const onlyShowFavorites = false;
@@ -494,6 +495,7 @@ class FinampSettings {
     this.startMinimizedToTray = DefaultSettings.startMinimizedToTray,
     this.followRedirects = DefaultSettings.followRedirects,
     this.transcodeOnCellularOnly = DefaultSettings.transcodeOnCellularOnly,
+    this.losslessTranscodeApeAlac = DefaultSettings.losslessTranscodeApeAlac,
   });
 
   @HiveField(0, defaultValue: DefaultSettings.isOffline)
@@ -1026,6 +1028,13 @@ class FinampSettings {
   /// [shouldTranscode] is enabled.
   @HiveField(167, defaultValue: DefaultSettings.transcodeOnCellularOnly)
   bool transcodeOnCellularOnly;
+
+  /// When enabled, APE (Monkey's Audio) and ALAC files are transcoded by the
+  /// server to lossless FLAC so ExoPlayer on Android can play them. Turn this
+  /// off on devices that can natively decode APE/ALAC to direct-play the
+  /// original stream instead (no transcode, no quality conversion).
+  @HiveField(168, defaultValue: DefaultSettings.losslessTranscodeApeAlac)
+  bool losslessTranscodeApeAlac;
 
   static Future<FinampSettings> create() async {
     final downloadLocation = await DownloadLocation.create(

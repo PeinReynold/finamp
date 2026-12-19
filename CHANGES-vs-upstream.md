@@ -4,7 +4,7 @@
 打包为一个可与原版共存的 **解码增强版**。核心目标：让 Android 端能本地解码 APE、ALAC 等
 系统 MediaCodec 不支持的音频格式，同时可与已安装的版本并存。
 
-- 版本：`1.4.13+220`（原版 `1.1.0+204`）
+- 版本：`1.4.14+221`（原版 `1.1.0+204`）
 - 新包名：`com.unicornsonlsd.finamp.decode`（原版 `com.unicornsonlsd.finamp`）
 - 新应用名：`FinampD`（短名，图标下不被省略；通知渠道名同步改为 FinampD 并更换 channelId 使其生效）
 - 新深链 scheme：`finampdecode://`（原版 `finamp://`）
@@ -82,6 +82,16 @@
   `MediaSources[].MediaStreams[]` 里，默认 `defaultFields` 未请求该字段，导致 itemJson 无 codec。
   v1.4.11 把 `MediaSources` 加入 `defaultFields`，并从 MediaSources 递归收集 codec；
   实测 11 首 ALAC 全部能拿到 `alac` codec，从而触发 FLAC 无损转码。
+- **用户可控开关（v1.4.14）**：APE/ALAC 强制转 FLAC 之前是无条件的，导致能原生解码这两个
+  格式的设备也被迫转码。新增设置项 `losslessTranscodeApeAlac`（设置 → 转码 →
+  “无损转码（APE/ALAC）”，默认**开启**以维持原有可播行为）：
+  - **开启**：APE/ALAC 仍由 Jellyfin 转成无损 FLAC 供 ExoPlayer 播放（原行为）。
+  - **关闭**：APE/ALAC 不再特判，退回到与普通歌曲完全一致的链路——由总转码开关
+    `shouldTranscode` 与蜂窝策略决定直链或转码，即“原来是什么流就用什么流”。
+    适合能原生解码 APE/ALAC 的设备（避免无谓转码、保留原始码流）。
+  - 涉及：`finamp_models.dart` 新增 HiveField 168（含默认值）、生成的 setter/selector、
+    重置逻辑、`lib/components/TranscodingSettingsScreen/lossless_transcode_switch.dart`、
+    转码设置页挂载、46 种语言 arb/localizations 文案、`_trackUri` 强制 FLAC 分支加开关判断。
 
 ---
 
@@ -147,8 +157,8 @@
 
 | 项目 | 原版 | 本分支 |
 | --- | --- | --- |
-| versionName | 1.1.0 | 1.4.13 |
-| versionCode | 204 | 220 |
+| versionName | 1.1.0 | 1.4.14 |
+| versionCode | 204 | 221 |
 | applicationId | com.unicornsonlsd.finamp | com.unicornsonlsd.finamp.decode |
 | app_name | Finamp | FinampD |
 | deep link | finamp:// | finampdecode:// |

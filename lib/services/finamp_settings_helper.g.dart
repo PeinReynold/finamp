@@ -41,6 +41,14 @@ extension FinampSetters on FinampSettingsHelper {
     ).put("FinampSettings", finampSettingsTemp);
   }
 
+  static void setLosslessTranscodeApeAlac(bool newLosslessTranscodeApeAlac) {
+    FinampSettings finampSettingsTemp = FinampSettingsHelper.finampSettings;
+    finampSettingsTemp.losslessTranscodeApeAlac = newLosslessTranscodeApeAlac;
+    Hive.box<FinampSettings>(
+      "FinampSettings",
+    ).put("FinampSettings", finampSettingsTemp);
+  }
+
   static void setTranscodeBitrate(int newTranscodeBitrate) {
     FinampSettings finampSettingsTemp = FinampSettingsHelper.finampSettings;
     finampSettingsTemp.transcodeBitrate = newTranscodeBitrate;
@@ -1401,6 +1409,10 @@ extension FinampSettingsProviderSelectors on StreamProvider<FinampSettings> {
   ProviderListenable<bool> get transcodeOnCellularOnly =>
       finampSettingsProvider.select(
         (value) => value.requireValue.transcodeOnCellularOnly,
+      );
+  ProviderListenable<bool> get losslessTranscodeApeAlac =>
+      finampSettingsProvider.select(
+        (value) => value.requireValue.losslessTranscodeApeAlac,
       );
   ProviderListenable<bool> get androidStopForegroundOnPause =>
       finampSettingsProvider.select(

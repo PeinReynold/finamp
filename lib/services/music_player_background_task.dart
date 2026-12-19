@@ -1499,7 +1499,14 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
     final isApe = container == "ape" || codecs.contains("ape");
     final isAlac = codecs.contains("alac") || container == "alac";
 
-    if (isApe || isAlac) {
+    // "Lossless transcode (APE/ALAC)" switch: when on (default) we ask the
+    // server to convert these two codecs to lossless FLAC for ExoPlayer. When
+    // off, fall through to the normal direct-play / transcode logic so devices
+    // that natively decode APE/ALAC can play the original stream untouched.
+    final forceLossless =
+        (isApe || isAlac) && FinampSettingsHelper.finampSettings.losslessTranscodeApeAlac;
+
+    if (forceLossless) {
       builtPath.addAll(["Audio", itemId, "stream"]);
       queryParameters.addAll({
         "audioCodec": "flac",

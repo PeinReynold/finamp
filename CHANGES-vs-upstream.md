@@ -1,183 +1,274 @@
-# Finamp Decode —— 功能与改动说明
+# Finamp —— 功能与改动说明
 
-Finamp Decode 是一个独立的音频播放器构建，包名与签名独立，可与设备上已安装的其他 Finamp 版本并存。
-支持 APE、ALAC 等系统 MediaCodec 不直接支持的音频格式。
+本文件描述当前版本 `1.4.38+245` 的功能与实现逻辑。
 
-- 版本：`1.4.14+221`
-- 包名：`com.unicornsonlsd.finamp.decode`
-- 应用名：`FinampD`（短名，图标下不被省略；通知渠道名同步改为 FinampD 并更换 channelId 使其生效）
+- 版本：`1.4.38`（versionCode `245`）
+- 包名：`com.unicornsonlsd.finamp.ffmpeg`
+- 应用名：`Finamp`
 - 深链 scheme：`finampdecode://`
-- 签名：`Finamp Decode`（SHA-256 `68a8f301…`），独立签名
-- 主要功能：**APE/ALAC 无损转码播放**、**蜂窝网络转码 / Wi-Fi 源码播放**、**播放列表详情页右侧可拖拽快速滑块**
+- 签名：`FinampD FFmpeg Test`，SHA-256 `061eee928affdf84236632348c154055dda573d63808c420fcecb1cabe092180`
+- 主要能力：三层解码与持久化配置、持久播放顺序、专辑分段、播放列表分组、右侧快速滚动记忆、蜂窝转码策略
 
 ---
 
-## 1. 解码：APE / ALAC 支持（服务端转 FLAC）
+## 1. 解码：三层策略与持久化配置
 
-**涉及文件**
-- `pubspec.yaml`
-- `pubspec.lock`
+### 涉及文件
+
+- `lib/services/decoder_config_service.dart`
 - `lib/services/music_player_background_task.dart`
+- `lib/services/audio_format_detector.dart`
+- `lib/screens/transcoding_settings_screen.dart`
+- `packages/just_audio/android/src/main/java/com/ryanheise/just_audio/AudioPlayer.java`
+- `packages/just_audio/android/src/main/java/com/ryanheise/just_audio/MainMethodCallHandler.java`
+- `lib/l10n/*.arb` 及生成代码
 
-**实现方式（v1.4.10 定型）**
-- Android 使用 `just_audio` 的 ExoPlayer 后端，普通格式与转码按标准方式播放，兼容性好。
-- APE / ALAC 这两个 ExoPlayer 不直接支持的格式：在 `_trackUri` 里检测到后，
-  改走 `Audio/{id}/stream?audioCodec=flac&container=flac`，由 Jellyfin 无损转码为 FLAC，
-  ExoPlayer 播放 FLAC。音质无损，且不影响任何其他格式。
-- 桌面端（Windows / Linux）使用 media_kit（libmpv + FFmpeg）本地解码；
-  `media_kit_libs_android_audio` 依赖与其本地化补丁保留，现仅作用于桌面。
-- 开发过程中曾尝试让 Android 也走 libmpv 本地软解，因 libmpv 打不开 Jellyfin 的 HLS
-  转码（fMP4 → `Failed to recognize file format`）而放弃，最终定为上面的方案。
+### 三层规则
 
-**启动崩溃修复（v1.4.1）**
-- media_kit 后端未实现 ExoPlayer 专用的 `setAndroidAudioAttributes()`，
-  just_audio 在订阅 audio session 配置及加载音源前会调用它，导致
-  `UnimplementedError` 启动崩溃。
-- 修复：新增 `_useMediaKit` 静态 getter；`configureAudioSession()` 仅在非 media_kit
-  平台才传入 speech 音频属性；`AudioPlayer` 构造增加 `androidApplyAudioAttributes: !useMediaKit`。
+所有音频格式走同一套逻辑，没有按格式硬编码的“特判”：
 
-**转码播放修复（v1.4.2 → v1.4.3）**
-- 最初判断 HLS 分片失败来自 just_audio 的回环代理，改用 `ApiKey` + 去掉 headers，
-  并把 `hls` 加入 `JustAudioMediaKit.protocolWhitelist`。实测仍无法播放。
-- 复核 `just_audio_media_kit` 源码后确认：它把 headers **直接**传给 libmpv 的
-  `http-header-fields`，并不存在回环代理；真正的问题是 Android libmpv 对 Jellyfin
-  分片 HLS（`main.m3u8`）的子请求鉴权/解析不可靠。
-- v1.4.3 改动：
-  - 转码 URL 从 `Audio/{id}/main.m3u8`（分片 HLS）改为 `Audio/{id}/stream`（渐进式单流），
-    参数 `segmentContainer` 相应改为 `container`。渐进式返回一个普通音频文件流，
-    libmpv 可像播放其他远程文件一样处理，彻底绕开 HLS 子分片链路。
-  - 转码流恢复传递完整鉴权 headers（与 URL 中的 `ApiKey` 双保险）。
-  - 保留 `hls` 协议白名单（无害）。
-  - 迷你播放器加入诊断行，显示 `shouldTranscode` / 蜂窝限定 / 当前网络 /
-    最终策略 / 播放状态，便于截图定位。
+1. **层 1：系统硬解** —— 用 Android MediaCodec / ExoPlayer 直接播放原始文件。
+2. **层 2：FFmpeg 软解** —— 层 1 失败后，同曲目重播，原生侧跳过该 codec 对应 MIME 的系统解码器，交给随包打入的 FFmpeg 扩展解码。
+3. **层 3：服务端转码** —— 层 2 也失败后，用 Jellyfin 转码：无损格式转 FLAC，有损格式转 AAC。
 
-**方案定型与关键修复历程（v1.4.4 → v1.4.10）**
-- 排查历程（手机落盘日志 `lib/services/debug_log_service.dart` + 一键上传）：
-  - libmpv 打不开 Jellyfin 的 **fMP4 分片 HLS**：`#EXT-X-VERSION:7` + `#EXT-X-MAP`
-    （魔数 `styp`/`msdh` fragmented MP4）→ mpv 报 `(1) Failed to recognize file format`。
-    `segmentContainer=ts` 虽是标准 MPEG-TS（魔数 `47 40`），但 v1.4.9 实测仍不稳。
-  - 渐进式 `/stream` 每首歌新起 ffmpeg → 每首慢 5~6 秒，不满足"只第一次慢"。
-- **结论**：为了 APE/ALAC 把全局解码器换成 libmpv，代价是普通转码全坏，得不偿失。
-  v1.4.10 按"只动这两个格式、其他不动"的思路重构：
-  - **Android 使用 ExoPlayer 后端**（`_useMediaKit` 不含 Android，
-    `ensureInitialized(android: false)`）。普通转码按标准方式工作：`main.m3u8` HLS +
-    设置里的格式，ExoPlayer 原生支持，**只第一次慢，后续切歌不再重新转码**；其他格式全部不动。
-  - **仅 APE（Monkey's Audio）与 ALAC（Apple Lossless）** 单独处理：检测到
-    `Container=ape` 或音频 `Codec=ape/alac` 时，走渐进式
-    `Audio/{id}/stream?audioCodec=flac&container=flac`（已实测返回 `audio/flac`、魔数 `fLaC` 无损流）。
-    ExoPlayer 原生可播 FLAC，转码无损 → 音质不打折。桌面端仍保留 libmpv。
-  - 包名、签名、深链均为独立值，可与已安装版本共存；蜂窝转码策略、右侧快速滑块等功能保留
-    （临时诊断日志与诊断条已在 v1.4.12 移除）。
-- **诊断代码全部移除（v1.4.12）**：转码问题已定位并修复、播放验证正常后，删除临时诊断设施——
-  `lib/services/debug_log_service.dart` 整个文件、迷你播放器的绿色 DIAG 诊断条与一键上传按钮
-  （`now_playing_bar.dart`）以及播放服务里全部 `DebugLogService.log()` 调用。这些日志每次都取消并重建
-  2 秒定时器、到点整 buffer 写盘，是界面滑动卡顿的可疑来源；移除后恢复原生行为。
-- `packages/just_audio_media_kit`（network-timeout 30s / cache-secs 10s）仍保留，
-  现仅作用于桌面；`protocolWhitelist` 加 `hls` 无害保留。
-- **ALAC 补修（v1.4.11）**：APE 能靠 `Container=ape` 识别，但 ALAC 不行——
-  其 Container 是通用值 `mov,mp4,m4a,3gp,3g2,mj2`，而 codec=`alac` 存在
-  `MediaSources[].MediaStreams[]` 里，默认 `defaultFields` 未请求该字段，导致 itemJson 无 codec。
-  v1.4.11 把 `MediaSources` 加入 `defaultFields`，并从 MediaSources 递归收集 codec；
-  实测 11 首 ALAC 全部能拿到 `alac` codec，从而触发 FLAC 无损转码。
-- **用户可控开关（v1.4.14）**：APE/ALAC 强制转 FLAC 之前是无条件的，导致能原生解码这两个
-  格式的设备也被迫转码。新增设置项 `losslessTranscodeApeAlac`（设置 → 转码 →
-  "无损转码（APE/ALAC）"，默认**开启**以维持原有可播行为）：
-  - **开启**：APE/ALAC 由 Jellyfin 转成无损 FLAC 供 ExoPlayer 播放。
-  - **关闭**：APE/ALAC 不再特判，退回到与普通歌曲完全一致的链路——由总转码开关
-    `shouldTranscode` 与蜂窝策略决定直链或转码，即"原来是什么流就用什么流"。
-    适合能原生解码 APE/ALAC 的设备（避免无谓转码、保留原始码流）。
-  - 涉及：`finamp_models.dart` 新增 HiveField 168（含默认值）、生成的 setter/selector、
-    重置逻辑、`lib/components/TranscodingSettingsScreen/lossless_transcode_switch.dart`、
-    转码设置页挂载、46 种语言 arb/localizations 文案、`_trackUri` 强制 FLAC 分支加开关判断。
+APE、DSD 等在设备上没有可用解码器的格式，也按同样顺序探测；它们最终落在层 3 是探测结果，不是预设分支。DTS 没有单独开关或特殊处理。
+
+### 配置文件
+
+配置保存在应用数据目录的 `decoder_config.json`，v3 结构：
+
+```json
+{
+  "version": 3,
+  "codecs": {
+    "aac": {
+      "tier": 1,
+      "tested": true,
+      "mimeTypes": ["audio/mp4a-latm", "audio/aac", "audio/aac-adts"]
+    }
+  }
+}
+```
+
+- 每个 codec 一条记录：`tier` 是当前层级，`tested` 表示是否已通过实际播放确认，`mimeTypes` 是原生侧需要拦截/识别的 MIME 列表。
+- 新遇到的 codec 自动写入一条 `tier: 1, tested: false` 的记录。
+- v1/v2 旧配置会被迁移到 v3：旧的 `systemDecoder=false` 映射到层 2，旧的 `fallback=transcode` 映射到层 3。
+
+### 启动与跨 isolate 同步
+
+- App 启动时把配置文件读入内存并推送给原生层；原生层只在内存里维护 `blockedMimeTypes`，播歌解码时不再读磁盘。
+- Dart 侧 `DecoderConfigService` 每次读取只做一次 `stat()`，通过文件修改时间判断是否需要重读，避免后台 isolate 写配置后界面侧拿到旧数据。
+- 每次探测结果写入或清除配置后，都会再次推送给原生层。
+
+### 探测与重播逻辑
+
+在 `music_player_background_task.dart` 中：
+
+- 只把 `PlayerException` 的 `code == 0`（source error）或 `code == 1`（renderer error）当作解码失败；网络错误按消息过滤，不会触发降层。
+- 服务端转码流（`shouldTranscode == true`）不参与探测。
+- 未确认（`tested == false`）的 codec 才允许降层：
+  - 记录下一层为 `tested: false`；
+  - 打开 20 秒静默窗口，期间探测失败只写日志、不弹错误提示；
+  - 重建队列并重播当前曲目；
+  - 用 `曲目 ID + 当前层级` 做 15 秒去重，避免一次级联报错连跳多层，也不影响清除配置后的真正重播。
+- 某层播放超过 1.5 秒即视为成功，写入 `tested: true` 并关闭静默窗口。
+- 已确认（`tested == true`）的 codec 严格按配置执行，再出错也不自动降级；想重新探测需手动清除配置。
+
+### 设置入口
+
+转码设置页提供：
+
+- **查看解码配置**：列出每个 codec 的层级和探测状态，底部显示原始 JSON。
+- **清除解码配置**：删除 `decoder_config.json`，重建空配置并推送原生，之后所有格式重新探测。
 
 ---
 
-## 2. 播放列表详情页：右侧可拖拽快速滑块
+## 2. 播放顺序：6 种持久模式
 
-**涉及文件**
-- `lib/components/AlbumScreen/fast_scroll_overlay.dart`（新增）
+### 涉及文件
+
+- `lib/services/queue_service.dart`
+- `lib/components/PlayerScreen/player_buttons_playback_order.dart`
+- `lib/components/Shortcuts/music_control_shortcuts.dart`
+- `lib/l10n/*.arb`
+
+### 模式定义
+
+左下角播放顺序按钮是持久模式，共 6 种，由“顺序/随机” × “全部/本专辑/本艺术家”组合而成：
+
+| 模式        | 图标          |
+| --------- | ----------- |
+| 顺序播放      | 箭头          |
+| 随机播放      | 随机箭头        |
+| 从本专辑随机播放  | 随机箭头 + 光盘角标 |
+| 从本艺术家随机播放 | 随机箭头 + 人像角标 |
+| 从本专辑顺序播放  | 箭头 + 光盘角标   |
+| 从本艺术家顺序播放 | 箭头 + 人像角标   |
+
+- 选中后图标立即改变并保持，菜单中当前项高亮；重启后仍然记住。
+- 模式名写入 SharedPreferences 的 `playbackOrderMode`，启动时恢复。
+
+### 队列逻辑
+
+- 切换模式时只调用 `setPlaybackOrder()` 重排现有原生队列，**不清空、不切歌、不打断当前播放**。
+- 专辑/艺术家范围不会在切换时立刻重建队列；它作用于下一次从列表点歌：
+  - 专辑模式按当前点击曲目的 `album` 匹配；
+  - 艺术家模式按当前点击曲目的第一位艺术家匹配；
+  - 匹配到的曲目组成新队列，顺序由当前模式决定；
+  - 没有匹配项时保留原队列并提示，不切换到无效模式。
+- 快捷键、通知栏等切换按钮在当前范围内翻转顺序（如“本专辑随机” ↔ “本专辑顺序”）。
+
+---
+
+## 3. 播放列表详情页：专辑分段
+
+### 涉及文件
+
 - `lib/components/AlbumScreen/album_screen_content.dart`
+- `lib/services/playlist_display_settings.dart`
+- `lib/screens/playlist_edit_screen.dart`
+
+### 逻辑
+
+- 播放列表详情按曲目原始顺序遍历，遇到专辑名变化就插入一个分段头：
+
+
+  ```text
+  专辑 | 第一首歌艺术家 ────────
+  ```
+- 艺术家取该分段第一首歌的第一位艺术家；没有艺术家时只显示专辑名。
+- 标题文字优先完整显示，只有单行确实放不下才省略；右侧横线用 `Expanded + Divider` 填充剩余空间。
+- 每个播放列表独立开关，设置项在播放列表编辑页，键为 `playlistShowAlbumSections.<playlistId>`，默认开启。
+- 关闭后不插入分段头，曲目顺序和内容不变。
+
+---
+
+## 4. 播放列表分组
+
+### 涉及文件
+
+- `lib/services/playlist_groups_service.dart`
+- `lib/services/playlist_groups_provider.dart`
+- `lib/screens/playlist_groups_screen.dart`
+- `lib/screens/playlist_groups_settings_screen.dart`
+- `lib/screens/tabs_settings_screen.dart`
+- `lib/screens/layout_settings_screen.dart`
+- `lib/screens/music_screen.dart`
+- `lib/components/HomeScreen/finamp_music_screen_header.dart`
+- `lib/main.dart`
+
+### 数据模型
+
+- 分组定义、组内播放列表顺序、Tab 位置、折叠状态都保存在本机 SharedPreferences，不写回 Jellyfin。
+- 一个播放列表最多属于一个分组；加入新分组会自动从原分组移除。
+- 相关键：`playlistGroups`、`showPlaylistGroupsTab`、`playlistGroupsTabPosition`、`playlistGroupsCollapsed`。
+- `ValueNotifier<int> revision` 在分组变化时递增，界面用它监听并刷新。
+
+### 展示页（“分组”Tab）
+
+- 独立 Tab，只展示，不提供增删改。
+- 点分组内的播放列表，进入原有播放列表详情页。
+- 使用 Material 3 圆角卡片，没有分割线；标题顶左对齐。
+- 列表底部留白 80px，避免最后一项被迷你播放器遮挡。
+- 分组可折叠/展开，状态持久化。
+
+### 管理页（设置 → 布局和主题 → 分组）
+
+- 新增、重命名、删除分组。
+- 拖动调整分组之间的顺序，以及组内播放列表的顺序。
+- 编辑成员时：
+  - 候选只显示未分组的播放列表和当前组内的播放列表；属于其他组的列表隐藏。
+  - 已选排最后，未选排前面；两组内按名字（不区分大小写）排序，名字相同再按 ID 排序，保证结果稳定。
+- 导入/导出 JSON：
+  - 导出结构为 `{"version":3,"groups":[...]}`；
+  - 导入会校验结构，并用文件内容**覆盖**当前所有分组与归属。
+
+### Tab 设置
+
+- 分组 Tab 的显示开关和位置在“标签设置”中调整，和其他标签一起拖动排序。
+- 内部用 `ContentType? null` 作为分组 Tab 的哨兵值，显示 index 与真实标签通过 `_tabAtDisplayIndex` / `_displayIndexOf` 映射。
+- 顶部“分组”标签不加粗；分组标题本身也顶左对齐。
+
+---
+
+## 5. 右侧快速滚动
+
+### 涉及文件
+
+- `lib/components/AlbumScreen/fast_scroll_overlay.dart`
+- `lib/components/AlbumScreen/album_screen_content.dart`
+- `lib/screens/album_screen.dart`
 - `lib/components/MusicScreen/alphabet_item_list.dart`
 
-**改动内容**
-- 在曲目列表右边缘叠加 12dp 宽的透明命中条 `FastScrollOverlay`，保留系统滚动条作为视觉滑块。
-- 手指按下/拖动时，把纵向位置映射到 `ScrollController.maxScrollExtent` 并 `jumpTo`：可按住连续拖动滚动，也可直接点击跳转到对应位置。
-- **手势范围收紧（v1.4.11）**：只在手指横向仍处于边缘 12dp 命中条内时才响应（Flutter 会把 pointer-down 之后的 move 一直路由给该 widget，即使手指已移出边界，故必须显式判断 dx），移开即停止滚动，不再出现"整屏都在响应"。
-- **thumb 中心对齐修复（v1.4.12）**：此前把手指 `dy` 直接按 `trackHeight` 线性映射到 `offset`，忽略了系统滚动条 thumb 本身的高度及其缩短的滑动行程（`thumbSize = track·viewport/(viewport+maxExtent)`，`track−thumbSize` 才是中心的可移动范围），导致可见滑块始终与手指错位。现按 scrollbar 自身几何反推：手指位置视为 thumb 中心，`offset = ((dy−thumbH/2)/(track−thumbH))·maxExtent`，并在两端 clamp——手指到最上/最下即列表最前/最后一首。按下时若落在 thumb 上则保留抓取偏移，连续拖动跟手不跳动；点击 thumb 外则跳到该处。
-- **布局边界对齐（v1.4.13）**：`AlbumScreen` 的 `Scaffold` 原用 `extendBody: true`，body（含列表、系统 thumb、快速滑块命中条）延伸到屏幕物理底部，而 mini player 只是浮在上面——可见 thumb 被播放器挡住、停在播放器上沿，但触摸映射按整屏高度算，导致"滑块到底了，却要摸到屏幕最底才跳最后一首"。改为 `extendBody: false`，让列表 viewport、系统 thumb 与触摸 track 三者统一到 mini player 上沿这条布局边界，thumb 位置与手指严格对应。
-- 命中条放在列表上方且使用 `HitTestBehavior.opaque`，手势只归快速滑块，不会误触歌曲收藏按钮或下层滚动条。
-- `TracksSliverList` 索引查找由 O(n²) 改为预建 map 的 O(1)，长列表定位更稳。
+### 逻辑
 
-> 备注：此前感觉到的滑动卡顿主要来自资料未加载完成；本项改进的是"长列表手动拖拽定位"能力。
+- 列表右边缘叠加 16dp 透明命中条；手指必须在条内按下才开始滚动。
+- 一旦开始拖动，只要不松手，即使横向移出命中条也继续跟随；松手或取消才结束。
+- 滑块位置按系统滚动条自身几何反推：手指位置视为 thumb 中心，按 `track - thumbHeight` 的可移动范围换算成滚动偏移，到顶/到底 clamp 到第一首/最后一首。
+- 按下时若落在 thumb 上，保留抓取偏移，避免跳动。
+- `AlbumScreen` 使用 `extendBody: false`，让列表视口、系统 thumb 和触摸区域统一到迷你播放器上沿。
+- 长列表的索引查找预建 map，避免 O(n²) 定位。
 
 ---
 
-## 3. 蜂窝网络转码 / Wi-Fi 源码播放
+## 6. 蜂窝网络转码 / Wi-Fi 源码播放
 
-**涉及文件**
-- `lib/services/transcode_policy.dart`（新增）
-- `lib/services/connectivity_cache.dart`（新增）
+### 涉及文件
+
+- `lib/services/transcode_policy.dart`
+- `lib/services/connectivity_cache.dart`
 - `lib/services/network_manager.dart`
 - `lib/services/data_source_service.dart`
 - `lib/services/queue_service.dart`
-- `lib/components/TranscodingSettingsScreen/cellular_transcode_switch.dart`（新增）
-- `lib/models/finamp_models.dart` / `lib/models/finamp_models.g.dart`
-- `lib/services/finamp_settings_helper.dart` / `lib/services/finamp_settings_helper.g.dart`
-- `lib/l10n/*.arb` 及生成的 `lib/l10n/app_localizations_*.dart`（中文文案：蜂窝网络使用转码，Wi-Fi 下源码播放）
+- `lib/components/TranscodingSettingsScreen/cellular_transcode_switch.dart`
 
-**改动内容**
-- 新增设置项 `transcodeOnCellularOnly`：设置 → 转码 → "蜂窝网络使用转码，Wi-Fi 下源码播放"；只在"启用转码"打开时可用。
-- 新增同步策略 `shouldTranscodeCurrentStream`：
+### 逻辑
+
+- 设置项“蜂窝网络使用转码，Wi-Fi 下源码播放”只在总转码开关开启时可用。
+- 策略：
   - 转码关闭 → 始终源码播放；
-  - 转码开启但"仅蜂窝"关闭 → 始终转码；
-  - 转码开启且"仅蜂窝"开启 → 移动数据/蜂窝走服务器转码，Wi-Fi/以太网直接播放原始文件。
-- 媒体源创建时必须同步决定是否转码，因此新增 `connectivity_cache.dart` 缓存 `connectivity_plus` 的最新网络类型；`network_manager` 在网络切换时立即更新缓存并调用 `DataSourceService.refreshTranscodePolicy()`，同时重置连接池、按新策略重载队列。
-- 切换该开关或 Wi-Fi ↔ 蜂窝时，队列会按新策略重建，已排队曲目随之生效；`queue_service` 构建媒体源时统一读取该策略。
+  - 转码开启但“仅蜂窝”关闭 → 始终转码；
+  - 转码开启且“仅蜂窝”开启 → 蜂窝走服务器转码，Wi-Fi/以太网播放原始文件。
+- 网络类型变化时更新缓存并重建队列，已排队曲目按新策略重新生成媒体源。
 
 ---
 
-## 4. 构建配置（Windows 本地编译稳定性）
+## 7. 构建配置
 
-**涉及文件**
+### 涉及文件
+
 - `android/gradle.properties`
-
-**改动内容**
-- 降低 Gradle 堆内存至 1536m，关闭守护进程 / 并行 / 多 worker（串行构建），
-  规避 Windows 上 `transforms` 缓存的 `Could not move temporary workspace` 冲突。
-- `kotlin.incremental=false`：pub 缓存在 C 盘、项目在 D 盘，跨盘符会损坏 Kotlin
-  增量缓存（`different roots`），禁用后稳定编译。
-- 说明：这些是本地构建便利配置，不影响 APK 功能；其他平台/机器可按需删除。
-
----
-
-## 5. 版本与共存标识
-
-| 项目 | 取值 |
-| --- | --- |
-| versionName | 1.4.14 |
-| versionCode | 221 |
-| applicationId | com.unicornsonlsd.finamp.decode |
-| app_name | FinampD |
-| deep link | finampdecode:// |
-| 签名 | Finamp Decode（新建） |
-
-**涉及文件**
-- `pubspec.yaml` / `pubspec.lock`
 - `android/app/build.gradle`
-- `android/app/src/main/AndroidManifest.xml`
-- `android/app/src/main/kotlin/com/unicornsonlsd/finamp/MainActivity.kt`
 
-> 签名文件 `android/app/finamp-decode.jks` 与 `android/key.properties` 含密钥/密码，
-> 已被 `.gitignore` 忽略，**不会提交到仓库**。如需在本机重新编译签名包，请自行
-> 保留这两份文件；clone 后需自备签名。
+### 逻辑
+
+- Gradle 堆内存设为 1536m，关闭守护进程、并行构建和多 worker，规避 Windows 上 `transforms` 缓存目录冲突。
+- `kotlin.incremental=false`：pub 缓存在 C 盘、项目在 D 盘，跨盘符会破坏 Kotlin 增量缓存。
+- Release 构建使用 `com.unicornsonlsd.finamp.ffmpeg` 包名与独立签名；`android/key.properties` 和 `*.jks` 已按 `.gitignore` 忽略，clone 后需自备签名文件。
 
 ---
 
-## 附：未被 `.gitignore` 忽略、但无需提交的内容
+## 8. 版本与共存标识
+
+| 项目            | 取值                                |
+| ------------- | --------------------------------- |
+| versionName   | 1.4.38                            |
+| versionCode   | 245                               |
+| applicationId | `com.unicornsonlsd.finamp.ffmpeg` |
+| app_name      | `Finamp`                          |
+| deep link     | `finampdecode://`                 |
+| 签名证书          | `FinampD FFmpeg Test`             |
+
+> 签名文件 `android/app/finamp-ffmpeg.jks` 与 `android/key.properties` 含密钥/密码，已被 `.gitignore` 忽略，不会提交到仓库。如需在本机重新编译签名包，请自行保留这两份文件。
+
+---
+
+## 9. 附：未纳入版本管理的内容
 
 以下均为构建产物或本地文件，提交前请确认未加入暂存区：
+
 - `build/`、`android/build/`、`.dart_tool/`、`android/.gradle/`、`android/.kotlin/`
 - 各平台的 `flutter/ephemeral/`、`generated_plugin_registrant.*`、`Generated.xcconfig`
 - 生成的本地化代码 `lib/l10n/app_localizations*.dart`（由 `l10n.yaml` 生成）
 - `android/local.properties`（含本机 SDK 路径）
-- `Finamp-Decode-*.apk`（产物，建议放 Releases 而非仓库）
+- `Finamp-*.apk`（产物，建议放 Releases 而非仓库）

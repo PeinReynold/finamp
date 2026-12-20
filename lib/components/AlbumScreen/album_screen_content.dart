@@ -12,7 +12,6 @@ import 'package:finamp/components/finamp_app_bar_back_button.dart';
 import 'package:finamp/components/finamp_section_header.dart';
 import 'package:finamp/components/padded_custom_scrollview.dart';
 import 'package:finamp/extensions/localizations.dart';
-import 'package:finamp/l10n/app_localizations.dart';
 import 'package:finamp/menus/album_menu.dart';
 import 'package:finamp/menus/components/icon_button_with_semantics.dart';
 import 'package:finamp/menus/components/overflow_menu_button.dart';
@@ -21,6 +20,7 @@ import 'package:finamp/models/jellyfin_models.dart';
 import 'package:finamp/services/album_screen_provider.dart';
 import 'package:finamp/services/finamp_settings_helper.dart';
 import 'package:finamp/services/permission_providers.dart';
+import 'package:finamp/services/playlist_display_settings.dart';
 import 'package:finamp/services/queue_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -51,6 +51,17 @@ class _AlbumScreenContentState extends ConsumerState<AlbumScreenContent> {
 
   StreamSubscription<void>? _listener;
 
+  /// Per-playlist preference: show album dividers in the track list. Defaults
+  /// to true and is re-read whenever the playlist screen is refreshed.
+  bool _showAlbumSections = true;
+
+  Future<void> _loadShowAlbumSections() async {
+    if (BaseItemDtoType.fromItem(widget.parent) != BaseItemDtoType.playlist) return;
+    final value = await PlaylistDisplaySettings.showAlbumSections(widget.parent.id.raw);
+    if (!mounted) return;
+    if (value != _showAlbumSections) setState(() => _showAlbumSections = value);
+  }
+
   /// Drives the wide, draggable fast-scroll strip on the trailing edge of the
   /// track list (see [FastScrollOverlay]).
   final ScrollController _scrollController = ScrollController();
@@ -61,8 +72,10 @@ class _AlbumScreenContentState extends ConsumerState<AlbumScreenContent> {
       sortAndFilterController.updateGenreFilter(widget.genreFilter);
     }
     _listener = musicScreenRefreshStream.stream.listen((_) {
+      unawaited(_loadShowAlbumSections());
       setState(() {});
     });
+    unawaited(_loadShowAlbumSections());
     super.initState();
   }
 
@@ -102,6 +115,50 @@ class _AlbumScreenContentState extends ConsumerState<AlbumScreenContent> {
       });
     }
 
+    TracksSliverList buildTrackList(List<BaseItemDto> children) => TracksSliverList(
+          childrenForList: children,
+          childrenForQueue: queueChildren,
+          parent: widget.parent,
+          onRemoveFromList: onDelete,
+          adaptiveAdditionalInfoSortBy: (parentIsPlaylist) ? sortSetting.sortBy : null,
+          forceAlbumArtists: (parentIsPlaylist && sortSetting.sortBy == SortBy.albumArtist),
+        );
+
+    // Playlist album section header: "Album | Artist ─────". The artist comes
+    // from the first track of the section; the trailing rule fills the rest of
+    // the row (replaces the old divider-above-label look).
+    // The label takes as much width as it needs and is only ellipsized when a
+    // single line genuinely cannot fit; the rule takes whatever is left over.
+    Widget buildAlbumSectionHeader(List<BaseItemDto> section) {
+      final album = section.first.album ?? context.l10n.unknownName;
+      final artist = section.first.artists?.firstOrNull;
+      final label = (artist == null || artist.isEmpty) ? album : "$album | $artist";
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16.0, 14.0, 16.0, 6.0),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            const gap = 12.0;
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: (constraints.maxWidth - gap).clamp(0.0, double.infinity)),
+                  child: Text(
+                    label,
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                const SizedBox(width: gap),
+                const Expanded(child: Divider(height: 1.0)),
+              ],
+            );
+          },
+        ),
+      );
+    }
+
     List<List<BaseItemDto>> childrenPerDisc = [];
     // if not in playlist, try splitting up tracks by disc numbers
     // any track has a disc number, split by disc
@@ -120,6 +177,23 @@ class _AlbumScreenContentState extends ConsumerState<AlbumScreenContent> {
           childrenPerDisc.add([]);
         }
         childrenPerDisc.last.add(child);
+      }
+    }
+
+    // For playlists (e.g. generated from M3U files) the tracks are usually
+    // edited album-by-album, so they arrive grouped by album name. Split on
+    // album-name changes to insert a light divider + album label at each
+    // boundary. Only used when there is more than one album section.
+    List<List<BaseItemDto>> childrenPerAlbum = [];
+    if (parentIsPlaylist && _showAlbumSections && displayChildren.isNotEmpty) {
+      String? lastAlbum;
+      for (var child in displayChildren) {
+        final album = (child.album == null || child.album!.isEmpty) ? null : child.album;
+        if (childrenPerAlbum.isEmpty || album != lastAlbum) {
+          childrenPerAlbum.add([]);
+          lastAlbum = album;
+        }
+        childrenPerAlbum.last.add(child);
       }
     }
 
@@ -172,7 +246,14 @@ class _AlbumScreenContentState extends ConsumerState<AlbumScreenContent> {
                   );
                 },
               ),
-              if (!isLoading &&
+              if (!isLoading && parentIsPlaylist && childrenPerAlbum.length > 1)
+                // Playlists edited album-by-album: add an "Album | Artist ───"
+                // header at each album change (keeps the original track order).
+                for (var albumSection in childrenPerAlbum) ...[
+                  SliverToBoxAdapter(child: buildAlbumSectionHeader(albumSection)),
+                  buildTrackList(albumSection),
+                ]
+              else if (!isLoading &&
                   displayChildren.length > 1 &&
                   childrenPerDisc.length > 1) // show headers only for multi disc albums
                 for (var childrenOfThisDisc in childrenPerDisc) ...[

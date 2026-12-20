@@ -2227,6 +2227,14 @@
     "@publiclyVisiblePlaylist": {
         "description": "Toggle for playlist creation where true means the playlist is publicly visible, false means only the creator can see it."
     },
+    "playlistShowAlbumSections": "Show album sections",
+    "@playlistShowAlbumSections": {
+        "description": "Switch on the playlist edit page controlling whether album dividers are shown in the playlist detail view."
+    },
+    "playlistShowAlbumSectionsSubtitle": "Group tracks by album with a divider and album name",
+    "@playlistShowAlbumSectionsSubtitle": {
+        "description": "Subtitle for the playlist album sections switch."
+    },
     "releaseDateFormatYear": "Year",
     "@releaseDateFormatYear": {
         "description": "Date format option for the release date of an album, showing only the year"
@@ -3960,5 +3968,68 @@
             }
         }
     },
-    "queueRestoreCancel": "Cancel Restore"
+    "queueRestoreCancel": "Cancel Restore",
+    "clearDecoderConfig": "Clear decoder config",
+    "clearDecoderConfigSubtitle": "Deletes the saved per-codec decoder results on this device. The next time each format is played directly, the system decoder is tested again and the app falls back automatically (FFmpeg soft decode, or lossless server FLAC transcode for APE/DSD).",
+    "decoderConfigCleared": "Decoder config cleared; it will be re-detected on next playback",
+    "playbackOrderMenuTitle": "Playback order",
+    "randomShuffleAlbum": "Shuffle from this album",
+    "randomShuffleArtist": "Shuffle from this artist",
+    "playbackOrderLinearAlbum": "Play this album in order",
+    "playbackOrderLinearArtist": "Play this artist in order",
+    "randomShuffleAlbumNoMatch": "No other tracks from the same album in the current queue",
+    "randomShuffleArtistNoMatch": "No other tracks by the same first artist in the current queue",
+    "viewDecoderConfig": "View decoder config",
+    "viewDecoderConfigSubtitle": "See which audio formats use hardware or software decoding on this device",
+    "decoderConfigEmpty": "No formats detected yet. Play a song to add its codec here.",
+    "decoderStatusLabel": "Decoding tier",
+    "decoderStatusUntested": "Not tested yet",
+    "decoderTierHardware": "1 - Hardware (system decoder)",
+    "decoderTierSoftware": "2 - Software (FFmpeg)",
+    "decoderTierTranscode": "3 - Server transcode (lossless FLAC / lossy AAC)",
+    "decoderConfigRawJson": "Raw decoder_config.json",
+    "playlistGroupsTitle": "Groups",
+    "playlistGroupsNewGroup": "New group",
+    "playlistGroupsNameHint": "Group name",
+    "playlistGroupsRenameGroup": "Rename group",
+    "playlistGroupsDeleteGroup": "Delete group",
+    "playlistGroupsDeleteConfirm": "Delete group \"{name}\"? Its playlists will become unassigned.",
+    "@playlistGroupsDeleteConfirm": {
+        "description": "Confirmation prompt shown before deleting a playlist group.",
+        "placeholders": {
+            "name": {
+                "type": "String"
+            }
+        }
+    },
+    "playlistGroupsDelete": "Delete",
+    "playlistGroupsSelectPlaylists": "Select playlists for {groupName}",
+    "@playlistGroupsSelectPlaylists": {
+        "description": "Title of the playlist picker shown when editing a group's members.",
+        "placeholders": {
+            "groupName": {
+                "type": "String"
+            }
+        }
+    },
+    "playlistGroupsCount": "{count} playlists",
+    "@playlistGroupsCount": {
+        "description": "Number of playlists assigned to a group.",
+        "placeholders": {
+            "count": {
+                "type": "int"
+            }
+        }
+    },
+    "playlistGroupsEditMembers": "Edit playlists",
+    "playlistGroupsEmpty": "No playlists in this group yet.",
+    "playlistGroupsRemove": "Remove from group",
+    "playlistGroupsOffline": "Playlist groups are available when online.",
+    "playlistGroupsNoGroups": "No groups yet. Create one to organize your playlists.",
+    "playlistGroupsNoAvailable": "All playlists are already in a group.",
+    "playlistGroupsLoadError": "Could not load playlists. Please check your connection and try again.",
+    "playlistGroupsImport": "Import groups",
+    "playlistGroupsExport": "Export groups",
+    "playlistGroupsImportSuccess": "Groups imported",
+    "playlistGroupsExportSuccess": "Groups exported"
 }

@@ -26,6 +26,8 @@ import 'package:logging/logging.dart';
 import 'package:rxdart/rxdart.dart';
 
 import 'android_auto_helper.dart';
+import 'audio_format_detector.dart';
+import 'decoder_config_service.dart';
 import 'finamp_settings_helper.dart';
 import 'metadata_provider.dart';
 
@@ -148,6 +150,31 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
 
   /// Timestamp of the most recent explicit skip command (next/previous).
   DateTime? _lastSkipCommandAt;
+
+  /// Last (itemId, current-tier) whose decoder failure triggered a downgrade,
+  /// plus when. Repeated error events for the same tier are de-duplicated
+  /// within a short window, while a failure from a freshly loaded (lower) tier
+  /// gets a different key and can cascade one more step. This replaces a
+  /// boolean guard that swallowed the error fired while reloadQueue() preloads
+  /// the new tier, which left formats needing two downgrades (APE/DSD) stuck
+  /// at an intermediate tier and not replaying. The time box also means a
+  /// fresh probe (e.g. after clearing the config) is never deduped away.
+  String? _lastHandledDecoderErrorKey;
+  DateTime? _lastHandledDecoderErrorAt;
+
+  /// Intermediate tier failures during the decoder probe are expected. While
+  /// this window is active the error snackbar is suppressed so the user does
+  /// not see a "frenzy" of error dialogs for a format that will settle on a
+  /// working tier seconds later. It is time-boxed so a probe that never
+  /// succeeds still resumes normal error reporting afterwards.
+  DateTime? _decoderProbeSilencedUntil;
+
+  bool get _isDecoderProbeSilenced =>
+      _decoderProbeSilencedUntil != null && DateTime.now().isBefore(_decoderProbeSilencedUntil!);
+
+  /// Last queue item id for which a "system decoder works" result was recorded,
+  /// so the position probe touches the config at most once per item.
+  String? _probeRecordedForItemId;
 
   // Init the new sleep timer with a length of 0
   // SleepTimer sleepTimer = SleepTimer(SleepTimerType.duration, 0);
@@ -548,8 +575,17 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
       sleepTimer?.onTrackCompleted(trackEndedNormally: false, track: currentTrack);
     });
 
-    _player.errorStream.listen((error) {
+    _player.errorStream.listen((error) async {
       _audioServiceBackgroundTaskLogger.severe("Player error: $error", error);
+      await _handlePossibleDecoderFailure(error);
+    });
+
+    // Once a direct stream has played past the first moment on the system
+    // decoder, the hardware decode really works: record it per codec in
+    // decoder_config.json so it does not have to be detected again.
+    _player.positionStream.listen((position) async {
+      if (position < const Duration(milliseconds: 1500)) return;
+      await _recordSystemDecoderSuccessIfNeeded();
     });
 
     // trigger sleep timer early if we're almost at the end of the final track
@@ -611,13 +647,16 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
       return result;
     } on PlayerException catch (e) {
       _audioServiceBackgroundTaskLogger.severe("Player error code ${e.code}: ${e.message}");
-      GlobalSnackbar.error(e);
+      // During an automatic decoder-tier probe these failures are expected
+      // intermediate states; stay silent so the user is not spammed with
+      // error dialogs while the player cascades to a working tier.
+      if (!_isDecoderProbeSilenced) GlobalSnackbar.error(e);
     } on PlayerInterruptedException catch (e) {
       _audioServiceBackgroundTaskLogger.warning("Player interrupted: ${e.message}");
-      GlobalSnackbar.error(e);
+      if (!_isDecoderProbeSilenced) GlobalSnackbar.error(e);
     } catch (e) {
       _audioServiceBackgroundTaskLogger.severe("Player error ${e.toString()}");
-      GlobalSnackbar.error(e);
+      if (!_isDecoderProbeSilenced) GlobalSnackbar.error(e);
     }
     return null;
   }
@@ -1444,6 +1483,145 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
     }
   }
 
+  /// Called for every player error. Every codec follows the same cascade:
+  ///   tier 1 (hardware) -> tier 2 (FFmpeg soft decode)
+  ///   tier 2 (software) -> tier 3 (server transcode: FLAC/AAC)
+  ///   tier 3            -> already transcoding, a real error: stop here.
+  ///
+  /// A tier's decoder can fail in two ways:
+  ///  - TYPE_RENDERER (code 1): the decoder claimed support but crashed at
+  ///    decode time (e.g. ALAC `format_supported=YES`).
+  ///  - TYPE_SOURCE (code 0): the container/codec is not recognised at all
+  ///    (e.g. APE/DSD have no Media3 extractor). Network errors are ALSO code
+  ///    0, so those are filtered out by message before we treat them as a
+  ///    decoder failure.
+  /// HLS transcodes (shouldTranscode) already use the system decoders on the
+  /// transcoded output and are never probed here.
+  Future<void> _handlePossibleDecoderFailure(PlayerException error) async {
+    // Neither a renderer (1) nor a source (0) error? Not a decoder failure.
+    if (error.code != 0 && error.code != 1) return;
+    // A network/HTTP problem also arrives as a source error; never let it
+    // push a codec down a tier (this was the "left the house, source error"
+    // case). Only a genuine format/parse failure counts.
+    if (error.code == 0 && _isNetworkError(error.message)) return;
+
+    final track = mediaItem.valueOrNull;
+    final extras = track?.extras;
+    if (track == null || extras == null) return;
+    // An HLS transcode is decoded by the system as AAC/FLAC/etc.; ignore it.
+    if (extras["shouldTranscode"] == true) return;
+    final itemJson = extras["itemJson"];
+    if (itemJson is! Map) return;
+    final codec = primaryAudioCodec(itemJson);
+    if (codec == null || codec.isEmpty) return;
+
+    final configService = DecoderConfigService.instance;
+    // Once a codec's tier has been confirmed (tested == true) the config is
+    // authoritative: follow it strictly and do NOT auto-downgrade even when
+    // playback fails. This is the "config exists -> obey it" rule; the user
+    // can clear the config from settings to re-run detection.
+    if (await configService.isTested(codec)) {
+      _audioServiceBackgroundTaskLogger.info(
+        "Codec '$codec' has a confirmed tier in decoder_config.json; "
+        "not downgrading on error (code ${error.code}).",
+      );
+      return;
+    }
+    final tier = await configService.tierFor(codec);
+    if (tier >= DecoderConfigService.tierTranscode) {
+      // Already at the transcode tier: a genuine playback error, nothing left.
+      return;
+    }
+
+    // De-duplicate repeated error events for the *same* tier. A cascade can
+    // emit several errors while reloadQueue() rebuilds the player; without
+    // this each one would skip a tier. Keying by (item, tier) means the next
+    // tier's error has a different key and is allowed to continue the cascade
+    // down to a working tier. The 15s box keeps a genuine, later replay (e.g.
+    // after clearing the config) from being mistaken for a duplicate.
+    final itemId = itemJson["Id"] as String? ?? "";
+    final errorKey = "$itemId@$tier";
+    final now = DateTime.now();
+    if (_lastHandledDecoderErrorKey == errorKey &&
+        _lastHandledDecoderErrorAt != null &&
+        now.difference(_lastHandledDecoderErrorAt!).inSeconds < 15) {
+      return;
+    }
+    _lastHandledDecoderErrorKey = errorKey;
+    _lastHandledDecoderErrorAt = now;
+
+    final nextTier = tier + 1;
+    // Open the silent window for the whole probe cascade. It is refreshed on
+    // every downgrade step and expires on its own if probing never succeeds.
+    _decoderProbeSilencedUntil = DateTime.now().add(const Duration(seconds: 20));
+    final wasPlaying = _player.playing;
+    try {
+      // The new tier is selected but not yet verified; playback past the
+      // probe threshold below will mark it tested.
+      await configService.recordTier(codec, nextTier, tested: false);
+      final tierName = nextTier == DecoderConfigService.tierSoftware ? "FFmpeg soft decode" : "server transcode";
+      _audioServiceBackgroundTaskLogger.warning(
+        "Tier $tier failed for codec '$codec' (code ${error.code}); "
+        "moved to tier $nextTier ($tierName), replaying.",
+      );
+      await GetIt.instance<QueueService>().reloadQueue();
+      if (wasPlaying && !_player.playing) {
+        await _player.play();
+      }
+    } catch (e, st) {
+      _audioServiceBackgroundTaskLogger.severe("Failed to apply decoder tier fallback for '$codec'", e, st);
+    }
+  }
+
+  /// Heuristic: does this ExoPlayer message describe a network/HTTP failure
+  /// rather than an unsupported audio format? Used so a dropped connection
+  /// never changes a codec's recorded tier.
+  bool _isNetworkError(String? message) {
+    if (message == null) return false;
+    final lower = message.toLowerCase();
+    const signals = <String>[
+      "http", "connect", "network", "unreachable", "resolve", "host",
+      "timeout", "timed out", "socket", "ssl", "certificate", "cleartext",
+      "offline", "internet", "failed to open", "eof", "broken pipe",
+    ];
+    for (final signal in signals) {
+      if (lower.contains(signal)) return true;
+    }
+    return false;
+  }
+
+  /// Playback of a codec that runs past the initial moment confirms its
+  /// current tier works. Mark it tested so the tier is never probed again.
+  /// Applies to every codec uniformly, including APE/DSD once they land on a
+  /// working tier.
+  Future<void> _recordSystemDecoderSuccessIfNeeded() async {
+    final track = mediaItem.valueOrNull;
+    final extras = track?.extras;
+    if (track == null || extras == null) return;
+    if (extras["shouldTranscode"] == true) return;
+    final itemJson = extras["itemJson"];
+    if (itemJson is! Map) return;
+    final codec = primaryAudioCodec(itemJson);
+    if (codec == null || codec.isEmpty) return;
+    final itemId = itemJson["Id"] as String? ?? "";
+    if (_probeRecordedForItemId == itemId) return;
+    _probeRecordedForItemId = itemId;
+
+    final configService = DecoderConfigService.instance;
+    if (await configService.isTested(codec)) {
+      // Already confirmed a working tier; nothing to update.
+      return;
+    }
+    final tier = await configService.tierFor(codec);
+    await configService.recordTier(codec, tier, tested: true);
+    // Probe finished successfully: close the silent window so any later,
+    // genuine playback error is reported to the user again.
+    _decoderProbeSilencedUntil = null;
+    _audioServiceBackgroundTaskLogger.info(
+      "Tier $tier confirmed working for codec '$codec'; recorded in decoder_config.json.",
+    );
+  }
+
   Future<Uri> _trackUri(MediaItem mediaItem, {required bool addToken}) async {
     final finampUserHelper = GetIt.instance<FinampUserHelper>();
     // When creating the MediaItem (usually in AudioServiceHelper), we specify
@@ -1469,53 +1647,54 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
     final itemJson = mediaItem.extras!["itemJson"] as Map<dynamic, dynamic>;
     final itemId = itemJson["Id"] as String;
 
-    // ExoPlayer (Android's native backend) cannot decode APE (Monkey's Audio)
-    // or ALAC (Apple Lossless). Everything else is left completely untouched.
-    // For just these two codecs, ask Jellyfin to transcode to lossless FLAC via
-    // the progressive /stream endpoint. ExoPlayer plays FLAC natively, and the
-    // transcode is lossless so no audio quality is lost.
-    final container = (itemJson["Container"] as String?)?.toLowerCase();
-    final codecs = <String>[];
-    // Codec lives in MediaSources[].MediaStreams[] in the serialized item
-    // (BaseItemDto has no top-level MediaStreams); also check the top level for
-    // safety. APE is detected by container, ALAC by its audio-stream codec.
-    void collectCodecs(List<dynamic>? streams) {
-      if (streams == null) return;
-      for (final s in streams) {
-        if (s is Map) {
-          final c = s["Codec"] as String?;
-          if (c != null && !codecs.contains(c.toLowerCase())) codecs.add(c.toLowerCase());
-        }
+    // Three-tier playback strategy, recorded per codec in decoder_config.json:
+    //   tier 1 - direct play, system (hardware) decoder
+    //   tier 2 - direct play, FFmpeg extension (software) decoder; native
+    //            skips MediaCodec for this codec (see AudioPlayer.java)
+    //   tier 3 - server transcode: lossless -> FLAC, lossy -> AAC
+    // A format that is un-decodable on device (APE/DSD) starts at tier 3.
+    final codec = primaryAudioCodec(itemJson);
+    final configService = DecoderConfigService.instance;
+    // Register every codec the first time it is seen, no matter which tier it
+    // ends up on. This includes tier-3 formats (APE/DSD), which are served as
+    // a server transcode and previously never appeared in the config file.
+    if (codec != null && codec.isNotEmpty) {
+      await configService.ensureCodec(codec);
+      // An unconfirmed codec is being probed right now. Keep the error
+      // snackbar silent from the very first preload (where the first tier
+      // failure actually surfaces) until the probe confirms a working tier.
+      // This is what prevents the "frenzy" of error dialogs on first play.
+      if (!await configService.isTested(codec)) {
+        _decoderProbeSilencedUntil = DateTime.now().add(const Duration(seconds: 20));
       }
     }
+    final tier = codec == null || codec.isEmpty
+        ? DecoderConfigService.tierHardware
+        : await configService.tierFor(codec);
+    final needsServerTranscode =
+        codec == null || codec.isEmpty || tier >= DecoderConfigService.tierTranscode;
 
-    collectCodecs(itemJson["MediaStreams"] as List<dynamic>?);
-    final mediaSources = itemJson["MediaSources"] as List<dynamic>?;
-    if (mediaSources != null) {
-      for (final src in mediaSources) {
-        if (src is Map) collectCodecs(src["MediaStreams"] as List<dynamic>?);
-      }
-    }
-    final isApe = container == "ape" || codecs.contains("ape");
-    final isAlac = codecs.contains("alac") || container == "alac";
-
-    // "Lossless transcode (APE/ALAC)" switch: when on (default) we ask the
-    // server to convert these two codecs to lossless FLAC for ExoPlayer. When
-    // off, fall through to the normal direct-play / transcode logic so devices
-    // that natively decode APE/ALAC can play the original stream untouched.
-    final forceLossless =
-        (isApe || isAlac) && FinampSettingsHelper.finampSettings.losslessTranscodeApeAlac;
-
-    if (forceLossless) {
+    if (needsServerTranscode) {
+      // Tier 3: let Jellyfin transcode. Lossless sources go to FLAC so no
+      // quality is lost; lossy sources go to AAC for widest compatibility.
+      final lossless = codec == null || codec.isEmpty || isLosslessCodec(codec);
       builtPath.addAll(["Audio", itemId, "stream"]);
-      queryParameters.addAll({
-        "audioCodec": "flac",
-        "container": "flac",
-        "audioSampleRate": "44100",
-        // No audioBitRate: FLAC is lossless, so a bitrate would be meaningless.
-      });
+      if (lossless) {
+        queryParameters.addAll({
+          "audioCodec": "flac",
+          "container": "flac",
+          "audioSampleRate": "44100",
+          // No audioBitRate: FLAC is lossless, so a bitrate would be meaningless.
+        });
+      } else {
+        queryParameters.addAll({
+          "audioCodec": "aac",
+          "container": "aac",
+          "audioBitRate": FinampSettingsHelper.finampSettings.transcodeBitrate.toString(),
+        });
+      }
       _audioServiceBackgroundTaskLogger.info(
-        "Force FLAC transcode for ${isApe ? "APE" : "ALAC"} item $itemId (container=$container, codecs=$codecs)",
+        "Tier 3 server transcode (${lossless ? "FLAC" : "AAC"}) for codec '$codec', item $itemId",
       );
     } else if (mediaItem.extras!["shouldTranscode"] as bool) {
       // Everything else keeps upstream Finamp's behaviour: HLS main.m3u8 with
@@ -1542,6 +1721,7 @@ class MusicPlayerBackgroundTask extends BaseAudioHandler with SeekHandler, Queue
         queryParameters.addAll({"maxAudioChannels": "2"});
       }
     } else {
+      // Direct play (tier 1 or 2). Codec registration already happened above.
       builtPath.addAll(["Items", itemId, "File"]);
     }
 

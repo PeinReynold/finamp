@@ -3,11 +3,11 @@ import 'dart:io';
 import 'package:finamp/components/SettingsScreen/finamp_settings_dropdown.dart';
 import 'package:finamp/components/TranscodingSettingsScreen/bitrate_selector.dart';
 import 'package:finamp/components/TranscodingSettingsScreen/cellular_transcode_switch.dart';
-import 'package:finamp/components/TranscodingSettingsScreen/lossless_transcode_switch.dart';
 import 'package:finamp/components/TranscodingSettingsScreen/transcode_switch.dart';
 import 'package:finamp/components/finamp_app_bar_back_button.dart';
 import 'package:finamp/l10n/app_localizations.dart';
 import 'package:finamp/models/finamp_models.dart';
+import 'package:finamp/services/decoder_config_service.dart';
 import 'package:finamp/services/finamp_settings_helper.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -38,7 +38,8 @@ class _TranscodingSettingsScreenState extends State<TranscodingSettingsScreen> {
         children: [
           const TranscodeSwitch(),
           const CellularTranscodeSwitch(),
-          const LosslessTranscodeSwitch(),
+          const ViewDecoderConfigListTile(),
+          const ClearDecoderConfigListTile(),
           const StreamingTranscodingFormatDropdownListTile(),
           const BitrateSelector(),
           Divider(),
@@ -188,6 +189,121 @@ class MultichannelHandlingSelector extends ConsumerWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+
+/// Shows the on-device per-codec decoder config written by the automatic
+/// probe. Every direct-played format gets one entry with its hardware-decode
+/// result; the raw decoder_config.json is shown below the readable list.
+class ViewDecoderConfigListTile extends StatelessWidget {
+  const ViewDecoderConfigListTile({super.key});
+
+  String _tierLabel(BuildContext context, int tier) {
+    final l10n = AppLocalizations.of(context)!;
+    switch (tier) {
+      case 1:
+        return l10n.decoderTierHardware;
+      case 2:
+        return l10n.decoderTierSoftware;
+      case 3:
+        return l10n.decoderTierTranscode;
+      default:
+        return tier.toString();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      leading: const Icon(Icons.visibility_outlined),
+      title: Text(AppLocalizations.of(context)!.viewDecoderConfig),
+      subtitle: Text(AppLocalizations.of(context)!.viewDecoderConfigSubtitle),
+      onTap: () async {
+        final service = DecoderConfigService.instance;
+        await service.refresh();
+        final codecs = await service.allCodecs();
+        final raw = await service.prettyJson();
+        final path = await service.configFilePath();
+        if (!context.mounted) return;
+
+        final l10n = AppLocalizations.of(context)!;
+        await showDialog<void>(
+          context: context,
+          builder: (dialogContext) {
+            final sortedKeys = codecs.keys.toList()..sort();
+            return AlertDialog(
+              title: Text(l10n.viewDecoderConfig),
+              content: SizedBox(
+                width: double.maxFinite,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(path, style: Theme.of(dialogContext).textTheme.bodySmall),
+                      const SizedBox(height: 12),
+                      if (sortedKeys.isEmpty)
+                        Text(l10n.decoderConfigEmpty)
+                      else
+                        ...sortedKeys.map((key) {
+                          final entry = codecs[key]!;
+                          final tier = entry["tier"] is int ? entry["tier"] as int : 1;
+                          final tested = entry["tested"] == true;
+                          final status = tested
+                              ? _tierLabel(dialogContext, tier)
+                              : "${l10n.decoderStatusUntested} (${_tierLabel(dialogContext, tier)})";
+                          return ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(key.toUpperCase()),
+                            subtitle: Text("${l10n.decoderStatusLabel}: $status"),
+                          );
+                        }),
+                      const Divider(),
+                      Text(l10n.decoderConfigRawJson, style: Theme.of(dialogContext).textTheme.titleSmall),
+                      const SizedBox(height: 6),
+                      SelectableText(
+                        raw,
+                        style: Theme.of(dialogContext).textTheme.bodySmall?.copyWith(fontFamily: "monospace"),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: Text(MaterialLocalizations.of(dialogContext).okButtonLabel),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+/// Deletes the decoder_config.json written by the automatic decoder probe.
+/// The next play of every codec will detect the system decoder again.
+class ClearDecoderConfigListTile extends StatelessWidget {
+  const ClearDecoderConfigListTile({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      leading: const Icon(Icons.delete_outline),
+      title: Text(AppLocalizations.of(context)!.clearDecoderConfig),
+      subtitle: Text(AppLocalizations.of(context)!.clearDecoderConfigSubtitle),
+      onTap: () async {
+        await DecoderConfigService.instance.clear();
+        if (!context.mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(AppLocalizations.of(context)!.decoderConfigCleared)),
+        );
+      },
     );
   }
 }

@@ -150,4 +150,7 @@ integration_test/testing
 .workbuddy/
 
 # Built APK artifacts (over 100 MB; distribute via GitHub Releases instead)
-Finamp-Decode-*.apk
+Finamp-*.apk
+
+# Local backup files
+*.bak

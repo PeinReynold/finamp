@@ -15,7 +15,7 @@ publish_to: "none" # Remove this line if you wish to publish to pub.dev
 # In iOS, build-name is used as CFBundleShortVersionString while build-number used as CFBundleVersion.
 # Read more about iOS versioning at
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
-version: 1.4.14+221
+version: 1.4.38+245
 
 environment:
   sdk: ^3.9.0
@@ -32,13 +32,11 @@ dependencies:
   chopper: ^8.0.0
   get_it: ^8.2.0
   # just_audio: ^0.10.5
+  # Local fork: enables Media3 FFmpeg extension decoder (PREFER mode) so all
+  # audio formats (incl. APE/ALAC) decode in-app. Based on finamp-app/just_audio
+  # commit 10f7a32c85cc07e6669a18263aaf8d1153b2ba31.
   just_audio:
-    # TODO switch back to official just_audio once https://github.com/ryanheise/just_audio/pull/1555 is merged
-    # Also need exoplayer updated to 1.11.0
-    git:
-      url: https://github.com/finamp-app/just_audio.git
-      ref: 10f7a32c85cc07e6669a18263aaf8d1153b2ba31
-      path: just_audio
+    path: packages/just_audio
   # Local copy of Komodo5197/just_audio_media_kit (feat/queue-shuffle), patched
   # to raise mpv's hardcoded network-timeout from 5s to 30s so slow Jellyfin
   # transcodes (first-byte > 5s) don't fail with "Failed to open URL".

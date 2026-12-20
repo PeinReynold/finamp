@@ -35,7 +35,7 @@ android {
     }
 
     defaultConfig {
-        applicationId "com.unicornsonlsd.finamp.decode"
+        applicationId "com.unicornsonlsd.finamp.ffmpeg"
         minSdkVersion flutter.minSdkVersion
         targetSdkVersion flutter.targetSdkVersion
         versionCode flutter.versionCode
@@ -61,7 +61,7 @@ android {
     buildTypes {
         release {
             signingConfig signingConfigs.release
-            resValue "string", "app_name", "FinampD"
+            resValue "string", "app_name", "Finamp"
             // shrinkResources false
             // minifyEnabled false
         }
@@ -71,7 +71,7 @@ android {
             }
             applicationIdSuffix '.profile'
             // minifyEnabled true // avoid dexing issues
-            resValue "string", "app_name", "FinampD Profile"
+            resValue "string", "app_name", "Finamp Profile"
         }
         debug {
             if (signingConfigs.hasProperty('debug')) {
@@ -79,7 +79,7 @@ android {
             }
             applicationIdSuffix '.debug'
             // minifyEnabled true // avoid dexing issues
-            resValue "string", "app_name", "FinampD Debug"
+            resValue "string", "app_name", "Finamp Debug"
         }
     }
     namespace 'com.unicornsonlsd.finamp'

@@ -11,10 +11,14 @@ import 'package:flutter/material.dart';
 /// own geometry: the finger position is treated as the thumb centre and
 /// converted back into a scroll offset, so the thumb tracks the finger 1:1.
 ///
-/// The strip stays tight horizontally: scrolling responds only while the
-/// finger remains inside [hitWidth] at the very edge. Touching the very top or
-/// bottom jumps to the first / last item (no dead snap zone needed — the
-/// clamp at both ends handles it).
+/// The strip stays tight horizontally for *starting* a drag: a scroll begins
+/// only when the finger goes down inside [hitWidth] at the very edge. Once a
+/// drag has started it has "memory" — the thumb keeps following the finger for
+/// as long as it is held down, even if the finger slides out of the strip
+/// horizontally (Flutter keeps routing move events to the widget that got the
+/// pointer-down). Lifting the finger ends the drag. Touching the very top or
+/// bottom jumps to the first / last item (no dead snap zone needed — the clamp
+/// at both ends handles it).
 class FastScrollOverlay extends StatefulWidget {
   const FastScrollOverlay({super.key, required this.controller, this.hitWidth = 16.0});
 
@@ -31,6 +35,12 @@ class _FastScrollOverlayState extends State<FastScrollOverlay> {
   /// dy of the finger minus the thumb centre at pointer-down. Preserved while
   /// dragging so grabbing the thumb mid-body doesn't make it jump.
   double? _grabOffset;
+
+  /// Whether a drag is active. Set on pointer-down inside the hit strip and
+  /// kept until pointer-up/cancel. While true, move events are honoured even
+  /// after the finger leaves the narrow strip horizontally — this is the
+  /// "memory" that keeps scrolling while the screen is still held.
+  bool _dragging = false;
 
   /// Mirrors Flutter's ScrollbarPainter thumb height:
   ///   thumbSize = trackExtent * viewport / (viewport + maxExtent)
@@ -75,12 +85,11 @@ class _FastScrollOverlayState extends State<FastScrollOverlay> {
   void _handle(PointerEvent event, {required bool down, required double trackHeight}) {
     final dx = event.localPosition.dx;
     final dy = event.localPosition.dy;
-    // Flutter keeps routing move events to the widget that received pointer
-    // down even after the finger leaves its bounds, so without this check the
-    // whole screen would scroll.
-    if (dx < 0 || dx > widget.hitWidth) return;
 
     if (down) {
+      // A drag may only *begin* inside the narrow strip at the trailing edge.
+      if (dx < 0 || dx > widget.hitWidth) return;
+      _dragging = true;
       final centre = _thumbCentreNow(trackHeight);
       final thumbH = widget.controller.hasClients
           ? (_thumbHeight(widget.controller.position, trackHeight) ?? 36.0)
@@ -88,8 +97,22 @@ class _FastScrollOverlayState extends State<FastScrollOverlay> {
       // If the finger landed on/near the thumb, preserve the grab point;
       // otherwise centre the thumb on the finger (tap-to-jump).
       _grabOffset = (dy - centre).abs() <= thumbH / 2 + 8 ? dy - centre : 0.0;
+    } else if (!_dragging) {
+      // A move that never started with a pointer-down inside the strip is not
+      // ours — ignore it so the underlying list can scroll normally.
+      return;
     }
+
+    // Once a drag started, follow the finger wherever it goes (including
+    // outside the strip horizontally) until pointer-up/cancel. Flutter keeps
+    // routing these move events to this Listener because it received the
+    // pointer-down, so the vertical position stays valid.
     _seekTo(dy, trackHeight);
+  }
+
+  void _endDrag(PointerEvent event) {
+    _dragging = false;
+    _grabOffset = null;
   }
 
   @override
@@ -108,8 +131,8 @@ class _FastScrollOverlayState extends State<FastScrollOverlay> {
             behavior: HitTestBehavior.opaque,
             onPointerDown: (e) => _handle(e, down: true, trackHeight: trackHeight),
             onPointerMove: (e) => _handle(e, down: false, trackHeight: trackHeight),
-            onPointerUp: (_) => _grabOffset = null,
-            onPointerCancel: (_) => _grabOffset = null,
+            onPointerUp: _endDrag,
+            onPointerCancel: _endDrag,
             child: const SizedBox.expand(),
           );
         },

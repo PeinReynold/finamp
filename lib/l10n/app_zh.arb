@@ -1522,6 +1522,14 @@
     "@publiclyVisiblePlaylist": {
         "description": "Toggle for playlist creation where true means the playlist is publicly visible, false means only the creator can see it."
     },
+    "playlistShowAlbumSections": "显示专辑分类",
+    "@playlistShowAlbumSections": {
+        "description": "Switch on the playlist edit page controlling whether album dividers are shown in the playlist detail view."
+    },
+    "playlistShowAlbumSectionsSubtitle": "按专辑分组曲目，显示分隔线和专辑名称",
+    "@playlistShowAlbumSectionsSubtitle": {
+        "description": "Subtitle for the playlist album sections switch."
+    },
     "downloadSizeWarningCutoffSubtitle": "如果一次下载的歌曲超过此数量，系统将显示警告信息。",
     "@downloadSizeWarningCutoffSubtitle": {
         "description": "Subtitle for the setting controlling when to warn about a large download"
@@ -3884,5 +3892,68 @@
                 "example": "1.2 GB"
             }
         }
-    }
+    },
+    "clearDecoderConfig": "清除解码配置",
+    "clearDecoderConfigSubtitle": "删除本机已记录的各格式解码结果。下次直传播放每种格式时会重新检测：能硬解就用系统解码器，不能则自动回退（FFmpeg 软解，APE/DSD 由服务器无损转 FLAC）。",
+    "decoderConfigCleared": "解码配置已清除，下次播放将重新检测",
+    "playbackOrderMenuTitle": "播放顺序",
+    "randomShuffleAlbum": "从本专辑随机播放",
+    "randomShuffleArtist": "从本艺术家随机播放",
+    "playbackOrderLinearAlbum": "从本专辑顺序播放",
+    "playbackOrderLinearArtist": "从本艺术家顺序播放",
+    "randomShuffleAlbumNoMatch": "当前队列中没有同一专辑的其他曲目",
+    "randomShuffleArtistNoMatch": "当前队列中没有首位艺术家相同的其他曲目",
+    "viewDecoderConfig": "查看解码配置",
+    "viewDecoderConfigSubtitle": "查看本机各音频格式使用硬解还是软解",
+    "decoderConfigEmpty": "还没有检测到任何格式，播放一首歌即可在此添加它的编码格式。",
+    "decoderStatusLabel": "解码层级",
+    "decoderStatusUntested": "尚未检测",
+    "decoderTierHardware": "1 - 硬解（系统解码器）",
+    "decoderTierSoftware": "2 - 软解（FFmpeg）",
+    "decoderTierTranscode": "3 - 服务器转码（无损转 FLAC / 有损转 AAC）",
+    "decoderConfigRawJson": "原始 decoder_config.json",
+    "playlistGroupsTitle": "分组",
+    "playlistGroupsNewGroup": "新建分组",
+    "playlistGroupsNameHint": "分组名称",
+    "playlistGroupsRenameGroup": "重命名分组",
+    "playlistGroupsDeleteGroup": "删除分组",
+    "playlistGroupsDeleteConfirm": "删除分组“{name}”？其中的播放列表将变为未分组。",
+    "@playlistGroupsDeleteConfirm": {
+        "description": "删除播放列表分组前的确认提示。",
+        "placeholders": {
+            "name": {
+                "type": "String"
+            }
+        }
+    },
+    "playlistGroupsDelete": "删除",
+    "playlistGroupsSelectPlaylists": "为 {groupName} 选择播放列表",
+    "@playlistGroupsSelectPlaylists": {
+        "description": "编辑分组归属时的播放列表选择列表标题。",
+        "placeholders": {
+            "groupName": {
+                "type": "String"
+            }
+        }
+    },
+    "playlistGroupsCount": "{count} 个播放列表",
+    "@playlistGroupsCount": {
+        "description": "分组内播放列表数量。",
+        "placeholders": {
+            "count": {
+                "type": "int"
+            }
+        }
+    },
+    "playlistGroupsEditMembers": "编辑播放列表",
+    "playlistGroupsEmpty": "此分组还没有播放列表。",
+    "playlistGroupsRemove": "从分组移除",
+    "playlistGroupsOffline": "播放列表分组需要联网使用。",
+    "playlistGroupsNoGroups": "还没有分组，创建一个来整理播放列表吧。",
+    "playlistGroupsNoAvailable": "所有播放列表都已分组。",
+    "playlistGroupsLoadError": "无法加载播放列表，请检查网络连接后重试。",
+    "playlistGroupsImport": "导入分组",
+    "playlistGroupsExport": "导出分组",
+    "playlistGroupsImportSuccess": "分组已导入",
+    "playlistGroupsExportSuccess": "分组已导出"
 }

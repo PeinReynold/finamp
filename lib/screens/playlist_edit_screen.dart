@@ -20,6 +20,7 @@ import 'package:finamp/services/finamp_settings_helper.dart';
 import 'package:finamp/services/finamp_user_helper.dart';
 import 'package:finamp/services/jellyfin_api_helper.dart';
 import 'package:finamp/services/permission_providers.dart';
+import 'package:finamp/services/playlist_display_settings.dart';
 import 'package:finamp/services/theme_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -47,6 +48,7 @@ class _PlaylistEditScreenState extends ConsumerState<PlaylistEditScreen> {
 
   String? _name;
   bool? _publicVisibility;
+  bool _showAlbumSections = true;
   bool _isUpdating = false;
   List<BaseItemDto> playlistTracks = [];
   List<BaseItemDto> removedTracks = [];
@@ -113,6 +115,7 @@ class _PlaylistEditScreenState extends ConsumerState<PlaylistEditScreen> {
     _isLoading = true;
     _name = playlist.name;
     _fetchPublicVisibility();
+    unawaited(_loadShowAlbumSections());
     final tracksAsync = ref.read(getDefaultSortedPlaylistTracksProvider(playlist));
     final (allTracks, playableTracks) = tracksAsync.valueOrNull ?? (<BaseItemDto>[], <BaseItemDto>[]);
     playlistTracks = List.from(allTracks);
@@ -153,6 +156,19 @@ class _PlaylistEditScreenState extends ConsumerState<PlaylistEditScreen> {
       _publicVisibility = resultPlaylist.openAccess;
       _initialVisibility = _publicVisibility ?? false;
     });
+  }
+
+  Future<void> _loadShowAlbumSections() async {
+    final value = await PlaylistDisplaySettings.showAlbumSections(playlist.id.raw);
+    if (!mounted) return;
+    setState(() => _showAlbumSections = value);
+  }
+
+  Future<void> _onShowAlbumSectionsChanged(bool value) async {
+    setState(() => _showAlbumSections = value);
+    await PlaylistDisplaySettings.setShowAlbumSections(playlist.id.raw, value);
+    // Make the detail page re-read the preference when we pop back.
+    musicScreenRefreshStream.add(null);
   }
 
   Future<void> _saveOrUpdatePlaylist() async {
@@ -270,6 +286,8 @@ class _PlaylistEditScreenState extends ConsumerState<PlaylistEditScreen> {
                   albumImage: playlist,
                   canEdit: ref.watch(canEditMetadataProvider),
                   publicVisibility: _publicVisibility ?? false,
+                  showAlbumSections: _showAlbumSections,
+                  onShowAlbumSectionsChanged: _onShowAlbumSectionsChanged,
                   trackCountString: trackCountString,
                   trackDurationString: trackDurationString,
                   onPickImage: () async {
@@ -367,6 +385,8 @@ class _HeaderSection extends ConsumerWidget {
     required this.albumImage,
     required this.canEdit,
     required this.publicVisibility,
+    required this.showAlbumSections,
+    required this.onShowAlbumSectionsChanged,
     required this.trackCountString,
     required this.trackDurationString,
     required this.onPickImage,
@@ -382,6 +402,8 @@ class _HeaderSection extends ConsumerWidget {
   final BaseItemDto? albumImage;
   final bool canEdit;
   final bool publicVisibility;
+  final bool showAlbumSections;
+  final ValueChanged<bool> onShowAlbumSectionsChanged;
   final String trackCountString;
   final String trackDurationString;
   final VoidCallback onPickImage;
@@ -500,6 +522,19 @@ class _HeaderSection extends ConsumerWidget {
                               if (value != null) onVisibilityChanged(value);
                             },
                           ),
+                        ),
+                        SwitchListTile(
+                          value: showAlbumSections,
+                          title: Text(
+                            AppLocalizations.of(context)!.playlistShowAlbumSections,
+                            textAlign: TextAlign.left,
+                          ),
+                          subtitle: Text(
+                            AppLocalizations.of(context)!.playlistShowAlbumSectionsSubtitle,
+                            textAlign: TextAlign.left,
+                          ),
+                          contentPadding: const EdgeInsets.symmetric(vertical: 0.0, horizontal: 4.0),
+                          onChanged: (value) => onShowAlbumSectionsChanged(value),
                         ),
                         Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 4.0),

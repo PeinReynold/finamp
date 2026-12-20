@@ -31,6 +31,7 @@ import 'package:finamp/screens/playback_history_screen.dart';
 import 'package:finamp/screens/playback_reporting_settings_screen.dart';
 import 'package:finamp/screens/player_settings_screen.dart';
 import 'package:finamp/screens/playlist_edit_screen.dart';
+import 'package:finamp/screens/playlist_groups_settings_screen.dart';
 import 'package:finamp/screens/queue_restore_screen.dart';
 import 'package:finamp/screens/quick_settings_screen.dart';
 import 'package:finamp/services/album_image_provider.dart';
@@ -40,6 +41,7 @@ import 'package:finamp/services/carplay_helper.dart';
 import 'package:finamp/services/client_certificate_installer.dart';
 import 'package:finamp/services/current_album_image_provider.dart';
 import 'package:finamp/services/data_source_service.dart';
+import 'package:finamp/services/decoder_config_service.dart';
 import 'package:finamp/services/dbus_manager.dart';
 import 'package:finamp/services/discord_rpc.dart';
 import 'package:finamp/services/downloads_service.dart';
@@ -55,6 +57,7 @@ import 'package:finamp/services/music_providers.dart';
 import 'package:finamp/services/network_manager.dart';
 import 'package:finamp/services/offline_listen_helper.dart';
 import 'package:finamp/services/playback_history_service.dart';
+import 'package:finamp/services/playlist_groups_service.dart';
 import 'package:finamp/services/playon_service.dart';
 import 'package:finamp/services/queue_service.dart';
 import 'package:finamp/services/theme_provider.dart';
@@ -141,6 +144,12 @@ Future<void> main(List<String> args, {bool integrationTesting = false, bool logi
     _mainLog.info("Setup edge-to-edge overlay");
     await setupHive();
     _mainLog.info("Setup hive and isar");
+    // Load the per-codec decoder config into memory once at startup and push
+    // it to native, so playback never has to read decoder_config.json.
+    await DecoderConfigService.instance.load();
+    _mainLog.info("Warmed decoder config into memory");
+    await PlaylistGroupsService.instance.load();
+    _mainLog.info("Warmed playlist groups into memory");
     // Apply the persisted verbose logging preference now that settings exist.
     applyLogLevel();
     _migrateDownloadLocations();
@@ -478,11 +487,11 @@ Future<void> _setupPlaybackServices() async {
     builder: () => MusicPlayerBackgroundTask(),
     config: AudioServiceConfig(
       androidStopForegroundOnPause: FinampSettingsHelper.finampSettings.androidStopForegroundOnPause,
-      androidNotificationChannelName: "FinampD",
+      androidNotificationChannelName: "Finamp",
       androidNotificationIcon: "mipmap/white",
       // Channel names are immutable once created by Android. Use a new id so
-      // the rename actually shows up instead of reusing the old "Finamp" channel.
-      androidNotificationChannelId: "com.unicornsonlsd.finamp.decode.audio",
+      // the rename actually shows up instead of reusing the old "FinampD" channel.
+      androidNotificationChannelId: "com.unicornsonlsd.finamp.ffmpeg.audio",
       // notificationColor: TODO use the theme color for older versions of Android,
       // We will handle preloading artwork ourselves
       preloadArtwork: false,
@@ -1058,6 +1067,7 @@ class FinampApp extends ConsumerWidget {
         DownloadsLocationScreen.routeName: (context) => const DownloadsLocationScreen(),
         DownloadsSettingsScreen.routeName: (context) => const DownloadsSettingsScreen(),
         AddDownloadLocationScreen.routeName: (context) => const AddDownloadLocationScreen(),
+        PlaylistGroupsSettingsScreen.routeName: (context) => const PlaylistGroupsSettingsScreen(),
         PlaybackReportingSettingsScreen.routeName: (context) => const PlaybackReportingSettingsScreen(),
         AudioServiceSettingsScreen.routeName: (context) => const AudioServiceSettingsScreen(),
         VolumeNormalizationSettingsScreen.routeName: (context) => const VolumeNormalizationSettingsScreen(),

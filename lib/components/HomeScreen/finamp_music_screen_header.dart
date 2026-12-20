@@ -35,6 +35,10 @@ import '../../screens/genre_screen.dart';
 
 class FinampMusicScreenHeader extends ConsumerWidget implements PreferredSizeWidget {
   final List<ContentType> sortedTabs;
+  final bool showGroupsTab;
+  /// Display index of the groups tab within the full tab bar (0-based).
+  /// When out of range it is treated as the end.
+  final int groupTabIndex;
   final TabController? tabController;
   final VoidCallback? onSearch;
   final VoidCallback? onStopSearch;
@@ -47,6 +51,8 @@ class FinampMusicScreenHeader extends ConsumerWidget implements PreferredSizeWid
   FinampMusicScreenHeader({
     super.key,
     required this.sortedTabs,
+    this.showGroupsTab = false,
+    this.groupTabIndex = -1,
     required this.tabController,
     required this.textEditingController,
     required this.isSearching,
@@ -384,80 +390,109 @@ class FinampMusicScreenHeader extends ConsumerWidget implements PreferredSizeWid
             dividerHeight: 0.0,
             dividerColor: Colors.transparent,
             padding: EdgeInsets.only(top: 4.0, bottom: 0.0, left: 10.0, right: 6.0),
-            tabs: sortedTabs.map((tabType) {
-              final textStyle = tabController?.index == sortedTabs.indexOf(tabType)
-                  ? null
-                  : TextTheme.of(context).bodyMedium!.copyWith(color: inactiveTabTextColor);
-              return Tab(
-                height: 32.0,
-                child: GestureDetector(
-                  onLongPress: () {
-                    Navigator.pushNamed(context, TabsSettingsScreen.routeName);
-                  },
-                  onSecondaryTap: () {
-                    Navigator.pushNamed(context, TabsSettingsScreen.routeName);
-                  },
-                  child: Container(
-                    /*decoration: ShapeDecoration(
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(8.0),
-                          side: BorderSide(
-                            color: tabController?.index == sortedTabs.indexOf(tabType)
-                                ? Theme.of(context).colorScheme.primaryContainer
-                                : ColorScheme.of(context).outlineVariant,
-                            strokeAlign: 1.0,
-                            width: 1.5,
-                          ),
-                        ),
-                      ),*/
-                    padding: tabType == ContentType.home
-                        ? EdgeInsets.only(left: 4, right: 8, top: 3, bottom: 3)
-                        : EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    constraints: const BoxConstraints(minWidth: 50),
-                    alignment: Alignment.center,
-                    child: tabType == ContentType.home
-                        ? Row(
-                            spacing: 4.0,
-                            children: [
-                              Consumer(
-                                builder: (context, ref, _) {
-                                  if (ref.watch(finampSettingsProvider.isOffline)) return SizedBox.shrink();
-                                  final userInfo = ref.watch(UserInfoProviders.currentUserInfoProvider);
-                                  if (userInfo.value != null && userInfo.value!.jellyfinUser?.primaryImageTag != null) {
-                                    return Padding(
-                                      padding: const EdgeInsets.all(1.5),
-                                      child: ClipRRect(
-                                        borderRadius: BorderRadius.circular(9999),
-                                        child: Image.network(
-                                          GetIt.instance<JellyfinApiHelper>()
-                                              .getUserImageUrl(
-                                                baseUrl: Uri.parse(finampUserHelper.currentUser!.baseURL),
-                                                user: userInfo.value!.jellyfinUser!,
-                                              )
-                                              .toString(),
-                                          fit: BoxFit.fitHeight,
+            tabs: () {
+              // Build the full, ordered tab list. The groups tab is inserted
+              // at groupTabIndex (clamped), or at the end when not set.
+              final effectiveGroupsIndex = (groupTabIndex < 0 || groupTabIndex > sortedTabs.length)
+                  ? sortedTabs.length
+                  : groupTabIndex;
+              final full = <ContentType?>[...sortedTabs];
+              if (showGroupsTab) full.insert(effectiveGroupsIndex, null);
+
+              Tab buildTab(ContentType tabType, int displayIndex) {
+                final textStyle = tabController?.index == displayIndex
+                    ? null
+                    : TextTheme.of(context).bodyMedium!.copyWith(color: inactiveTabTextColor);
+                return Tab(
+                  height: 32.0,
+                  child: GestureDetector(
+                    onLongPress: () {
+                      Navigator.pushNamed(context, TabsSettingsScreen.routeName);
+                    },
+                    onSecondaryTap: () {
+                      Navigator.pushNamed(context, TabsSettingsScreen.routeName);
+                    },
+                    child: Container(
+                      padding: tabType == ContentType.home
+                          ? EdgeInsets.only(left: 4, right: 8, top: 3, bottom: 3)
+                          : EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      constraints: const BoxConstraints(minWidth: 50),
+                      alignment: Alignment.center,
+                      child: tabType == ContentType.home
+                          ? Row(
+                              spacing: 4.0,
+                              children: [
+                                Consumer(
+                                  builder: (context, ref, _) {
+                                    if (ref.watch(finampSettingsProvider.isOffline)) return SizedBox.shrink();
+                                    final userInfo = ref.watch(UserInfoProviders.currentUserInfoProvider);
+                                    if (userInfo.value != null &&
+                                        userInfo.value!.jellyfinUser?.primaryImageTag != null) {
+                                      return Padding(
+                                        padding: const EdgeInsets.all(1.5),
+                                        child: ClipRRect(
+                                          borderRadius: BorderRadius.circular(9999),
+                                          child: Image.network(
+                                            GetIt.instance<JellyfinApiHelper>()
+                                                .getUserImageUrl(
+                                                  baseUrl: Uri.parse(finampUserHelper.currentUser!.baseURL),
+                                                  user: userInfo.value!.jellyfinUser!,
+                                                )
+                                                .toString(),
+                                            fit: BoxFit.fitHeight,
+                                          ),
                                         ),
-                                      ),
-                                    );
-                                  }
-                                  if (userInfo.value == null && userInfo.isLoading) {
-                                    return SizedBox(
-                                      width: 24,
-                                      height: 24,
-                                      child: CircularProgressIndicator(strokeWidth: 2, color: activeTabTextColor),
-                                    );
-                                  }
-                                  return SizedBox.shrink();
-                                },
-                              ),
-                              Text(tabType.toLocalisedString(context.l10n), style: textStyle),
-                            ],
-                          )
-                        : Text(tabType.toLocalisedString(context.l10n), style: textStyle),
+                                      );
+                                    }
+                                    if (userInfo.value == null && userInfo.isLoading) {
+                                      return SizedBox(
+                                        width: 24,
+                                        height: 24,
+                                        child: CircularProgressIndicator(strokeWidth: 2, color: activeTabTextColor),
+                                      );
+                                    }
+                                    return SizedBox.shrink();
+                                  },
+                                ),
+                                Text(tabType.toLocalisedString(context.l10n), style: textStyle),
+                              ],
+                            )
+                          : Text(tabType.toLocalisedString(context.l10n), style: textStyle),
+                    ),
                   ),
-                ),
-              );
-            }).toList(),
+                );
+              }
+
+              return full.asMap().entries.map((entry) {
+                final displayIndex = entry.key;
+                final tabType = entry.value;
+                if (tabType == null) {
+                  return Tab(
+                    height: 32.0,
+                    child: GestureDetector(
+                      onLongPress: () {
+                        Navigator.pushNamed(context, TabsSettingsScreen.routeName);
+                      },
+                      onSecondaryTap: () {
+                        Navigator.pushNamed(context, TabsSettingsScreen.routeName);
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        constraints: const BoxConstraints(minWidth: 50),
+                        alignment: Alignment.center,
+                        child: Text(
+                          AppLocalizations.of(context)!.playlistGroupsTitle,
+                          style: tabController?.index == displayIndex
+                              ? null
+                              : TextTheme.of(context).bodyMedium!.copyWith(color: inactiveTabTextColor),
+                        ),
+                      ),
+                    ),
+                  );
+                }
+                return buildTab(tabType, displayIndex);
+              }).toList();
+            }(),
             isScrollable: true,
             tabAlignment: TabAlignment.start,
           ),

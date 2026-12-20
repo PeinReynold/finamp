@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../components/LayoutSettingsScreen/TabsSettingsScreen/hide_tab_toggle.dart';
+import '../services/playlist_groups_service.dart';
 
 class TabsSettingsScreen extends ConsumerWidget {
   const TabsSettingsScreen({super.key});
@@ -22,6 +23,16 @@ class TabsSettingsScreen extends ConsumerWidget {
       FinampSetters.setTabOrder(DefaultSettings.tabOrder);
     }
 
+    final groupsService = PlaylistGroupsService.instance;
+
+    // A single ordered list mixing the real tabs with the groups tab (null).
+    // This lets the groups tab be dragged to any position alongside the tabs.
+    final items = List<ContentType?>.from(tabOrder);
+    final insertAt = groupsService.tabPosition < 0
+        ? items.length
+        : groupsService.tabPosition.clamp(0, items.length);
+    items.insert(insertAt, null);
+
     return Scaffold(
       appBar: AppBar(
         title: Text(AppLocalizations.of(context)!.tabs),
@@ -30,22 +41,45 @@ class TabsSettingsScreen extends ConsumerWidget {
           FinampSettingsHelper.makeSettingsResetButtonWithDialog(context, FinampSettingsHelper.resetTabsSettings),
         ],
       ),
-      body: ReorderableListView.builder(
-        padding: const EdgeInsets.only(bottom: 200.0),
-        buildDefaultDragHandles: false,
-        itemCount: tabOrder.length,
-        itemBuilder: (context, index) {
-          return HideTabToggle(tabContentType: tabOrder[index], key: ValueKey(tabOrder[index]), index: index);
-        },
-        onReorderItem: (oldIndex, newIndex) {
-          var currentTabOrder = List.of(tabOrder);
+      body: ValueListenableBuilder<int>(
+        valueListenable: groupsService.revision,
+        builder: (context, revision, child) => ListView(
+          padding: const EdgeInsets.only(bottom: 200.0),
+          children: [
+            ReorderableListView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              buildDefaultDragHandles: false,
+              itemCount: items.length,
+              itemBuilder: (context, index) {
+                final item = items[index];
+                if (item == null) {
+                  return SwitchListTile.adaptive(
+                    key: const ValueKey("groups"),
+                    title: Text(AppLocalizations.of(context)!.playlistGroupsTitle),
+                    secondary: ReorderableDragStartListener(
+                      index: index,
+                      child: const Icon(Icons.drag_handle),
+                    ),
+                    value: groupsService.showTab,
+                    onChanged: (value) => groupsService.setShowTab(value),
+                  );
+                }
+                return HideTabToggle(tabContentType: item, key: ValueKey(item), index: index);
+              },
+              onReorderItem: (oldIndex, newIndex) {
+                final reordered = List<ContentType?>.from(items);
+                final moved = reordered.removeAt(oldIndex);
+                reordered.insert(newIndex, moved);
 
-          // move all values below newIndex down by one
-          final oldTab = currentTabOrder[oldIndex];
-          currentTabOrder.removeAt(oldIndex);
-          currentTabOrder.insert(newIndex, oldTab);
-          FinampSetters.setTabOrder(currentTabOrder);
-        },
+                final newTabOrder = reordered.whereType<ContentType>().toList();
+                final newGroupsIndex = reordered.indexOf(null);
+                FinampSetters.setTabOrder(newTabOrder);
+                groupsService.setTabPosition(newGroupsIndex);
+              },
+            ),
+          ],
+        ),
       ),
     );
   }

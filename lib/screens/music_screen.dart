@@ -5,6 +5,7 @@ import 'package:finamp/components/HomeScreen/home_screen_content.dart';
 import 'package:finamp/components/MusicScreen/artist_type_selection_row.dart';
 import 'package:finamp/components/MusicScreen/music_screen_tab_view.dart';
 import 'package:finamp/components/MusicScreen/sort_and_filter_row.dart';
+import 'package:finamp/screens/playlist_groups_screen.dart';
 import 'package:finamp/components/global_snackbar.dart';
 import 'package:finamp/components/now_playing_bar.dart';
 import 'package:finamp/l10n/app_localizations.dart';
@@ -17,6 +18,7 @@ import 'package:finamp/services/finamp_user_helper.dart';
 import 'package:finamp/services/item_by_id_provider.dart';
 import 'package:finamp/services/jellyfin_api_helper.dart';
 import 'package:finamp/services/music_providers.dart';
+import 'package:finamp/services/playlist_groups_service.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -54,6 +56,9 @@ class _MusicScreenState extends ConsumerState<MusicScreen> with TickerProviderSt
   final Map<ContentType, SortAndFilterController> sortAndFilterControllerMap = {};
 
   TabController? _tabController;
+
+  /// Whether the extra, non-ContentType "groups" tab is visible.
+  bool _showGroupsTab = true;
 
   final _audioServiceHelper = GetIt.instance<AudioServiceHelper>();
   final _jellyfinApiHelper = GetIt.instance<JellyfinApiHelper>();
@@ -97,10 +102,19 @@ class _MusicScreenState extends ConsumerState<MusicScreen> with TickerProviderSt
           .where((x) => x.isTab)
           .where((e) => ref.watch(finampSettingsProvider.select((value) => value.value?.showTabs[e])) ?? false);
 
+      final tabList = tabs.toList();
+      var initialIndex = widget.initialTab == null ? 0 : tabList.indexOf(widget.initialTab!);
+      if (_showGroupsTab && initialIndex >= 0) {
+        final configuredGroupIndex = PlaylistGroupsService.instance.tabPosition;
+        final groupIndex = (configuredGroupIndex < 0 || configuredGroupIndex > tabList.length)
+            ? tabList.length
+            : configuredGroupIndex;
+        if (initialIndex >= groupIndex) initialIndex += 1;
+      }
       _tabController = TabController(
-        length: tabs.length,
+        length: tabList.length + (_showGroupsTab ? 1 : 0),
         vsync: this,
-        initialIndex: widget.initialTab == null ? 0 : tabs.toList().indexOf(widget.initialTab!),
+        initialIndex: initialIndex,
       );
     }
 
@@ -110,19 +124,56 @@ class _MusicScreenState extends ConsumerState<MusicScreen> with TickerProviderSt
   @override
   void initState() {
     super.initState();
+    _showGroupsTab = PlaylistGroupsService.instance.showTab;
+    PlaylistGroupsService.instance.revision.addListener(_onGroupsChanged);
   }
 
   @override
   void dispose() {
+    PlaylistGroupsService.instance.revision.removeListener(_onGroupsChanged);
     _tabController?.dispose();
     textEditingController.dispose();
     super.dispose();
   }
 
+  void _onGroupsChanged() {
+    if (!mounted) return;
+    final show = PlaylistGroupsService.instance.showTab;
+    final position = PlaylistGroupsService.instance.tabPosition;
+    if (show != _showGroupsTab || position != _groupsDisplayIndex) {
+      setState(() {
+        _showGroupsTab = show;
+      });
+    }
+  }
+
+  /// Effective tab count including the optional groups tab. Set during build.
+  int _effectiveTabCount = 0;
+
+  /// Display index of the groups tab within the full tab bar.
+  int _groupsDisplayIndex = 0;
+
+  /// Maps a display index to its ContentType, or null when it is the groups
+  /// tab. Keeps all index-based logic correct regardless of group placement.
+  ContentType? _tabAtDisplayIndex(int displayIndex, Iterable<ContentType> sortedTabs) {
+    if (_showGroupsTab && displayIndex == _groupsDisplayIndex) return null;
+    final adjusted = _showGroupsTab && displayIndex > _groupsDisplayIndex ? displayIndex - 1 : displayIndex;
+    if (adjusted < 0 || adjusted >= sortedTabs.length) return null;
+    return sortedTabs.elementAt(adjusted);
+  }
+
+  /// Display index of a given ContentType in the full tab bar.
+  int _displayIndexOf(ContentType tab, Iterable<ContentType> sortedTabs) {
+    final i = sortedTabs.toList().indexOf(tab);
+    if (i < 0) return -1;
+    return _showGroupsTab && i >= _groupsDisplayIndex ? i + 1 : i;
+  }
+
   FloatingActionButton? getFloatingActionButton(List<ContentType> sortedTabs) {
-    final currentTab = sortedTabs.elementAt(_tabController!.index);
+    final currentTab = _tabAtDisplayIndex(_tabController!.index, sortedTabs);
+    if (currentTab == null) return null;
     // Show the floating action button only on the albums, artists, generes and tracks tab.
-    if (_tabController!.index == sortedTabs.indexOf(ContentType.tracks)) {
+    if (_tabController!.index == _displayIndexOf(ContentType.tracks, sortedTabs)) {
       return FloatingActionButton(
         tooltip: AppLocalizations.of(context)!.shuffleAll,
         onPressed: () async {
@@ -208,9 +259,16 @@ class _MusicScreenState extends ConsumerState<MusicScreen> with TickerProviderSt
               .watch(finampSettingsProvider.tabOrder)
               .where((e) => ref.watch(finampSettingsProvider.showTabs(e)) ?? false);
 
-    if (sortedTabs.length != _tabController?.length) {
+    final showGroupsTab = widget.singleTabConfig == null && _showGroupsTab;
+    final configuredGroupIndex = PlaylistGroupsService.instance.tabPosition;
+    _groupsDisplayIndex = (configuredGroupIndex < 0 || configuredGroupIndex > sortedTabs.length)
+        ? sortedTabs.length
+        : configuredGroupIndex;
+    _effectiveTabCount = sortedTabs.length + (showGroupsTab ? 1 : 0);
+
+    if (_effectiveTabCount != _tabController?.length) {
       _musicScreenLogger.info(
-        "Rebuilding MusicScreen tab controller (${sortedTabs.length} != ${_tabController?.length})",
+        "Rebuilding MusicScreen tab controller ($_effectiveTabCount != ${_tabController?.length})",
       );
       _buildTabController();
     }
@@ -221,7 +279,11 @@ class _MusicScreenState extends ConsumerState<MusicScreen> with TickerProviderSt
       return SizedBox.shrink();
     }
 
-    refreshMap[sortedTabs.elementAt(_tabController!.index)] = MusicRefreshCallback();
+    // The groups tab has no refresh callback.
+    final currentForRefresh = _tabAtDisplayIndex(_tabController!.index, sortedTabs);
+    if (currentForRefresh != null) {
+      refreshMap[currentForRefresh] = MusicRefreshCallback();
+    }
 
     // If this setting changes, the appbar will change its preferred height, so we need to rebuild the scaffold.
     ref.watch(finampSettingsProvider.showQuickActionsBanner);
@@ -238,16 +300,21 @@ class _MusicScreenState extends ConsumerState<MusicScreen> with TickerProviderSt
         appBar: FinampMusicScreenHeader(
           singleTabConfig: widget.singleTabConfig,
           sortedTabs: sortedTabs.toList(),
+          showGroupsTab: showGroupsTab,
+          groupTabIndex: PlaylistGroupsService.instance.tabPosition,
           tabController: _tabController,
           onSearch: () => setState(() {
             isSearching = true;
             if (_tabController != null &&
                 !_tabController!.indexIsChanging &&
-                sortedTabs.elementAt(_tabController!.index) == ContentType.home) {
+                _tabAtDisplayIndex(_tabController!.index, sortedTabs) == ContentType.home) {
               // we can't search on the home tab yet
-              _tabController!.index = sortedTabs.toList().indexWhere(
-                (ContentType tabType) => tabType != ContentType.home,
-              );
+              for (final tabType in sortedTabs) {
+                if (tabType != ContentType.home) {
+                  _tabController!.index = _displayIndexOf(tabType, sortedTabs);
+                  break;
+                }
+              }
             }
           }),
           onStopSearch: _stopSearching,
@@ -256,7 +323,12 @@ class _MusicScreenState extends ConsumerState<MusicScreen> with TickerProviderSt
               searchQuery = value;
             });
           },
-          refreshTab: () => refreshTab(sortedTabs.elementAt(_tabController!.index)),
+          refreshTab: () {
+            final currentForRefresh = _tabAtDisplayIndex(_tabController!.index, sortedTabs);
+            if (currentForRefresh != null) {
+              refreshTab(currentForRefresh);
+            }
+          },
           textEditingController: textEditingController,
           isSearching: isSearching,
         ),
@@ -277,7 +349,17 @@ class _MusicScreenState extends ConsumerState<MusicScreen> with TickerProviderSt
                   ? NeverScrollableScrollPhysics()
                   : AlwaysScrollableScrollPhysics(),
               dragStartBehavior: DragStartBehavior.down,
-              children: sortedTabs.map((tabType) {
+              children: () {
+                // Build the full tab sequence with the groups tab inserted at
+                // its configured position, then map each entry to its view.
+                final effectiveGroupsIndex = PlaylistGroupsService.instance.tabPosition < 0 ||
+                        PlaylistGroupsService.instance.tabPosition > sortedTabs.length
+                    ? sortedTabs.length
+                    : PlaylistGroupsService.instance.tabPosition;
+                final viewSequence = <ContentType?>[...sortedTabs];
+                if (showGroupsTab) viewSequence.insert(effectiveGroupsIndex, null);
+                return viewSequence.map((tabType) {
+                if (tabType == null) return const PlaylistGroupsScreen();
                 if (tabType == ContentType.home && widget.singleTabConfig == null) {
                   return HomeScreenContent(refresh: refreshMap[tabType]);
                 }
@@ -342,7 +424,8 @@ class _MusicScreenState extends ConsumerState<MusicScreen> with TickerProviderSt
                     ),
                   ],
                 );
-              }).toList(),
+                }).toList();
+              }(),
             );
 
             // This tracks whether the latest scroll was the tabbar or a child widget.

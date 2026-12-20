@@ -11,6 +11,7 @@ import 'package:finamp/screens/customization_settings_screen.dart';
 import 'package:finamp/screens/genre_settings_screen.dart';
 import 'package:finamp/screens/lyrics_settings_screen.dart';
 import 'package:finamp/screens/player_settings_screen.dart';
+import 'package:finamp/screens/playlist_groups_settings_screen.dart';
 import 'package:finamp/utils/platform_helper.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -83,6 +84,11 @@ class _LayoutSettingsScreenState extends ConsumerState<LayoutSettingsScreen> {
             leading: const Icon(Icons.tab),
             title: Text(AppLocalizations.of(context)!.tabs),
             onTap: () => Navigator.of(context).pushNamed(TabsSettingsScreen.routeName),
+          ),
+          ListTile(
+            leading: const Icon(TablerIcons.category),
+            title: Text(AppLocalizations.of(context)!.playlistGroupsTitle),
+            onTap: () => Navigator.of(context).pushNamed(PlaylistGroupsSettingsScreen.routeName),
           ),
           const Divider(),
           const ThemeSelector(),

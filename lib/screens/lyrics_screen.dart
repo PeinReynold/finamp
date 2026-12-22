@@ -148,6 +148,123 @@ class _LyricsScreenContentState extends ConsumerState<_LyricsScreenContent> {
   }
 }
 
+/// A single display row of lyrics. Jellyfin's lyric model has no dedicated
+/// translation field; bilingual lyrics arrive either as two [LyricLine]s that
+/// share (or nearly share) a timestamp, or as one line whose [text] contains a
+/// newline. Both are merged into this pair so the original and its translation
+/// are shown together, NetEase-Cloud style.
+class LyricDisplayLine {
+  final LyricLine original;
+  final LyricLine? translation;
+
+  const LyricDisplayLine({required this.original, this.translation});
+
+  int get startMicros => original.startMicros;
+  bool get isSynchronized => original.start != null;
+  String get originalText => original.text ?? "";
+  String? get translationText => translation?.text;
+}
+
+/// Returns the dominant writing system of [text], used to tell an original
+/// lyric line from its translation (e.g. Korean -> Chinese, English -> Chinese).
+String _dominantScript(String text) {
+  var latin = 0, han = 0, hangul = 0, kana = 0, cyrillic = 0;
+  for (final r in text.runes) {
+    if (r >= 0xAC00 && r <= 0xD7AF) {
+      hangul++;
+    } else if (r >= 0x3040 && r <= 0x30FF) {
+      kana++;
+    } else if (r >= 0x4E00 && r <= 0x9FFF) {
+      han++;
+    } else if ((r >= 0x41 && r <= 0x5A) || (r >= 0x61 && r <= 0x7A)) {
+      latin++;
+    } else if (r >= 0x0400 && r <= 0x04FF) {
+      cyrillic++;
+    }
+  }
+  final counts = {"latin": latin, "han": han, "hangul": hangul, "kana": kana, "cyrillic": cyrillic};
+  var best = "none";
+  var max = 0;
+  counts.forEach((key, value) {
+    if (value > max) {
+      max = value;
+      best = key;
+    }
+  });
+  return best;
+}
+
+/// True when [a] and [b] look like a translation pair (different writing
+/// systems). Used to avoid merging two consecutive lines of a monolingual
+/// song that simply happen to be close in time.
+bool _looksLikeTranslation(String a, String b) {
+  final scriptA = _dominantScript(a);
+  final scriptB = _dominantScript(b);
+  if (scriptA == "none" || scriptB == "none") return false;
+  return scriptA != scriptB;
+}
+
+/// Builds display rows from the raw Jellyfin [LyricLine]s.
+///
+/// Handles three source shapes:
+///  1. one line whose text contains "\n" (original + translation in one line)
+///  2. two lines sharing a timestamp, or a translation within
+///     [translationGapMicros] that uses a different writing system
+///  3. ordinary single-language lines (left untouched)
+List<LyricDisplayLine> buildLyricDisplayLines(
+  List<LyricLine> raw, {
+  int translationGapMicros = 2000000,
+}) {
+  final display = <LyricDisplayLine>[];
+  for (int i = 0; i < raw.length; i++) {
+    final line = raw[i];
+    final text = line.text ?? "";
+
+    // Shape 1: a single line carrying both languages separated by a newline.
+    if (text.contains("\n")) {
+      final parts = text.split("\n").map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+      if (parts.length >= 2) {
+        // Cue positions refer to the combined text (including the newline),
+        // so they no longer fit the shortened original. Drop them and use
+        // whole-line highlighting instead.
+        display.add(
+          LyricDisplayLine(
+            original: LyricLine(text: parts.first, start: line.start),
+            translation: LyricLine(text: parts.sublist(1).join("  "), start: line.start),
+          ),
+        );
+        continue;
+      }
+    }
+
+    // Shape 2: the following line is the translation of this one. Either both
+    // share the exact same timestamp, or the next line starts shortly after
+    // and is written in a different script (e.g. Korean original + Chinese
+    // translation). Requiring a script change prevents two consecutive lines
+    // of a fast monolingual song from being merged by mistake.
+    if (line.start != null && i + 1 < raw.length) {
+      final next = raw[i + 1];
+      final nextText = next.text ?? "";
+      final gap = next.startMicros - line.startMicros;
+      final sameTimestamp = gap == 0;
+      final isTranslation =
+          gap >= 0 && gap <= translationGapMicros && _looksLikeTranslation(text, nextText);
+      if (next.start != null &&
+          nextText.isNotEmpty &&
+          !nextText.contains("\n") &&
+          (sameTimestamp || isTranslation)) {
+        display.add(LyricDisplayLine(original: line, translation: next));
+        i++; // consume the translation line
+        continue;
+      }
+    }
+
+    // Shape 3: plain line.
+    display.add(LyricDisplayLine(original: line));
+  }
+  return display;
+}
+
 class LyricsView extends ConsumerStatefulWidget {
   const LyricsView({super.key});
 
@@ -166,6 +283,10 @@ class _LyricsViewState extends ConsumerState<LyricsView> with WidgetsBindingObse
   bool _isVisible = true;
   bool get _isSynchronizedLyrics => lyrics?.firstOrNull?.start != null;
   List<LyricLine>? lyrics;
+  // Paired original+translation rows used by both the progress listener and
+  // the list. Kept as a field so the stream subscription sees the same indices
+  // as the built list.
+  List<LyricDisplayLine> displayLines = const [];
 
   @override
   void initState() {
@@ -191,19 +312,20 @@ class _LyricsViewState extends ConsumerState<LyricsView> with WidgetsBindingObse
       if (!_isSynchronizedLyrics || !_isVisible || !mounted) {
         return;
       }
-      final lyricLines = lyrics!;
+      final lines = displayLines;
+      if (lines.isEmpty) return;
 
       // Find the closest line to the current position, clamping to the first and last lines
       int closestLineIndex = -1;
-      for (int i = 0; i < lyricLines.length; i++) {
+      for (int i = 0; i < lines.length; i++) {
         closestLineIndex = i;
-        final line = lyricLines[i];
+        final line = lines[i];
         if (line.startMicros > currentMicros) {
           closestLineIndex = i - 1;
           break;
         }
       }
-      closestLineIndex = closestLineIndex.clamp(-1, lyricLines.length - 1);
+      closestLineIndex = closestLineIndex.clamp(-1, lines.length - 1);
 
       if (currentLineNotifier.value != closestLineIndex && mounted) {
         currentLineNotifier.value = closestLineIndex; // Rebuild to update the current line
@@ -308,8 +430,9 @@ class _LyricsViewState extends ConsumerState<LyricsView> with WidgetsBindingObse
         icon: TablerIcons.microphone_2_off,
       );
     } else {
-      // We have lyrics that we can display
-      final lyricLines = lyrics ?? [];
+      // We have lyrics that we can display. Pair original + translation rows
+      // so both languages are shown together (NetEase Cloud style).
+      displayLines = buildLyricDisplayLines(lyrics ?? []);
 
       return LayoutBuilder(
         builder: (context, constraints) {
@@ -337,7 +460,7 @@ class _LyricsViewState extends ConsumerState<LyricsView> with WidgetsBindingObse
                       child: ListView.builder(
                         key: PageStorageKey(metadata.valueOrNull?.item),
                         controller: autoScrollController,
-                        itemCount: lyricLines.length + 2,
+                        itemCount: displayLines.length + 2,
                         itemBuilder: (context, rawIndex) {
                           if (rawIndex == 0) {
                             // build header
@@ -357,23 +480,23 @@ class _LyricsViewState extends ConsumerState<LyricsView> with WidgetsBindingObse
                                     )
                                   : SizedBox(height: constraints.maxHeight * 0.2),
                             );
-                          } else if (rawIndex == lyricLines.length + 1) {
+                          } else if (rawIndex == displayLines.length + 1) {
                             // build footer
                             return SizedBox(height: constraints.maxHeight * 0.2);
                           } else {
                             final index = rawIndex - 1;
-                            final line = lyricLines[index];
+                            final displayLine = displayLines[index];
                             return AutoScrollTag(
                               key: ValueKey(index),
                               controller: autoScrollController,
                               index: index,
                               child: _LyricLine(
                                 lineNumber: index,
-                                line: line,
+                                displayLine: displayLine,
                                 onTap: () async {
                                   // Seek to the start of the line + 1 millisecond to account for player inaccuracy
                                   await GetIt.instance<MusicPlayerBackgroundTask>().seek(
-                                    Duration(microseconds: line.startMicros + 1000),
+                                    Duration(microseconds: displayLine.startMicros + 1000),
                                   );
                                   setState(() {
                                     isAutoScrollEnabled = true;
@@ -437,18 +560,27 @@ class _LyricsViewState extends ConsumerState<LyricsView> with WidgetsBindingObse
 }
 
 class _LyricLine extends ConsumerWidget {
-  final LyricLine line;
+  final LyricDisplayLine displayLine;
   final VoidCallback? onTap;
   final int lineNumber;
   final ValueNotifier<int?> currentLineNumberNotifier;
 
-  const _LyricLine({required this.line, required this.lineNumber, required this.currentLineNumberNotifier, this.onTap});
+  const _LyricLine({
+    required this.displayLine,
+    required this.lineNumber,
+    required this.currentLineNumberNotifier,
+    this.onTap,
+  });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final isSynchronized = line.start != null;
+    final line = displayLine.original;
+    final translationText = displayLine.translationText;
+    final hasTranslation = translationText != null && translationText.isNotEmpty;
+    final isSynchronized = displayLine.isSynchronized;
+    final textAlign = lyricsAlignmentToTextAlign(ref.watch(finampSettingsProvider.lyricsAlignment));
     final showTimestamp =
-        isSynchronized && !line.text.isNullOrBlank && ref.watch(finampSettingsProvider.showLyricsTimestamps);
+        isSynchronized && !displayLine.originalText.isNullOrBlank && ref.watch(finampSettingsProvider.showLyricsTimestamps);
 
     final unSyncedStyle = TextStyle(
       color: Theme.of(context).textTheme.bodyLarge!.color,
@@ -469,44 +601,77 @@ class _LyricLine extends ConsumerWidget {
     final cueFadeStyle = currentLineStyle.copyWith(
       color: Color.alphaBlend(highlightColor.withValues(alpha: 0.6), Colors.white),
     );
+    // Translation is rendered as a smaller secondary line. Its highlighted
+    // colour is a softer version of the original line's highlight.
+    final translationStyle = currentLineStyle.copyWith(
+      fontSize: (unSyncedStyle.fontSize ?? 26) * 0.7,
+      color: Color.alphaBlend(highlightColor.withValues(alpha: 0.55), lowlightStyle.color!),
+    );
+    final translationLowlightStyle = translationStyle.copyWith(color: Colors.grey);
 
     return GestureDetector(
       onTap: isSynchronized ? onTap : null,
       child: Padding(
-        padding: EdgeInsets.symmetric(vertical: isSynchronized ? 10.0 : 6.0),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.baseline,
-          textBaseline: TextBaseline.alphabetic,
+        padding: EdgeInsets.symmetric(vertical: isSynchronized ? 6.0 : 4.0),
+        child: Column(
+          crossAxisAlignment: switch (textAlign) {
+            TextAlign.center => CrossAxisAlignment.center,
+            TextAlign.right => CrossAxisAlignment.end,
+            _ => CrossAxisAlignment.start,
+          },
           children: [
-            if (showTimestamp)
-              Padding(
-                padding: const EdgeInsets.only(right: 8.0),
-                child: ValueListenableBuilder(
-                  valueListenable: currentLineNumberNotifier,
-                  builder: (context, value, _) {
-                    return Text(
-                      "${Duration(microseconds: line.startMicros).inMinutes}:${(Duration(microseconds: line.startMicros).inSeconds % 60).toString().padLeft(2, '0')}",
-                      style: TextStyle(
-                        color: isSynchronized && value != lineNumber ? lowlightStyle.color : unSyncedStyle.color,
-                        fontSize: 16,
-                      ),
-                    );
-                  },
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
+              children: [
+                if (showTimestamp)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8.0),
+                    child: ValueListenableBuilder(
+                      valueListenable: currentLineNumberNotifier,
+                      builder: (context, value, _) {
+                        return Text(
+                          "${Duration(microseconds: displayLine.startMicros).inMinutes}:${(Duration(microseconds: displayLine.startMicros).inSeconds % 60).toString().padLeft(2, '0')}",
+                          style: TextStyle(
+                            color: isSynchronized && value != lineNumber ? lowlightStyle.color : unSyncedStyle.color,
+                            fontSize: 16,
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                Expanded(
+                  child: _LyricLineText(
+                    line: line,
+                    lineNumber: lineNumber,
+                    currentLineNumberNotifier: currentLineNumberNotifier,
+                    lowlightStyle: lowlightStyle,
+                    cueGreyStyle: cueGreyStyle,
+                    cueHighlightStyle: cueHighlightStyle,
+                    unSyncedStyle: unSyncedStyle,
+                    currentLineStyle: currentLineStyle,
+                    cueFadeStyle: cueFadeStyle,
+                  ),
                 ),
-              ),
-            Expanded(
-              child: _LyricLineText(
-                line: line,
-                lineNumber: lineNumber,
-                currentLineNumberNotifier: currentLineNumberNotifier,
-                lowlightStyle: lowlightStyle,
-                cueGreyStyle: cueGreyStyle,
-                cueHighlightStyle: cueHighlightStyle,
-                unSyncedStyle: unSyncedStyle,
-                currentLineStyle: currentLineStyle,
-                cueFadeStyle: cueFadeStyle,
-              ),
+              ],
             ),
+            if (hasTranslation)
+              ValueListenableBuilder<int?>(
+                valueListenable: currentLineNumberNotifier,
+                builder: (context, value, _) {
+                  final isCurrent = value == lineNumber;
+                  return Padding(
+                    padding: const EdgeInsets.only(top: 2.0),
+                    child: RichText(
+                      text: TextSpan(
+                        text: translationText,
+                        style: isCurrent ? translationStyle : translationLowlightStyle,
+                      ),
+                      textAlign: textAlign,
+                    ),
+                  );
+                },
+              ),
           ],
         ),
       ),

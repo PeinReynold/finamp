@@ -46,10 +46,12 @@ class PlayerButtonsPlaybackOrder extends StatelessWidget {
     final modes = <PlaybackOrderMode>[
       PlaybackOrderMode.linearAll,
       PlaybackOrderMode.shuffledAll,
-      PlaybackOrderMode.shuffledAlbum,
-      PlaybackOrderMode.shuffledArtist,
       PlaybackOrderMode.linearAlbum,
+      PlaybackOrderMode.shuffledAlbum,
       PlaybackOrderMode.linearArtist,
+      PlaybackOrderMode.shuffledArtist,
+      PlaybackOrderMode.linearFavorite,
+      PlaybackOrderMode.shuffledFavorite,
     ];
 
     final result = await showModalBottomSheet<PlaybackOrderMode>(
@@ -85,9 +87,12 @@ class PlayerButtonsPlaybackOrder extends StatelessWidget {
     if (result.scope != PlaybackOrderScope.all && count <= 0) {
       GlobalSnackbar.message((snackbarContext) {
         final l10n = AppLocalizations.of(snackbarContext)!;
-        return result.scope == PlaybackOrderScope.album
-            ? l10n.randomShuffleAlbumNoMatch
-            : l10n.randomShuffleArtistNoMatch;
+        return switch (result.scope) {
+          PlaybackOrderScope.album => l10n.randomShuffleAlbumNoMatch,
+          PlaybackOrderScope.artist => l10n.randomShuffleArtistNoMatch,
+          PlaybackOrderScope.favorite => l10n.randomShuffleFavoriteNoMatch,
+          PlaybackOrderScope.all => l10n.randomShuffleAlbumNoMatch,
+        };
       });
     }
   }
@@ -97,10 +102,12 @@ class PlayerButtonsPlaybackOrder extends StatelessWidget {
     return switch (mode) {
       PlaybackOrderMode.linearAll => l10n.playbackOrderLinearButtonLabel,
       PlaybackOrderMode.shuffledAll => l10n.playbackOrderShuffledButtonLabel,
-      PlaybackOrderMode.shuffledAlbum => l10n.randomShuffleAlbum,
-      PlaybackOrderMode.shuffledArtist => l10n.randomShuffleArtist,
       PlaybackOrderMode.linearAlbum => l10n.playbackOrderLinearAlbum,
+      PlaybackOrderMode.shuffledAlbum => l10n.randomShuffleAlbum,
       PlaybackOrderMode.linearArtist => l10n.playbackOrderLinearArtist,
+      PlaybackOrderMode.shuffledArtist => l10n.randomShuffleArtist,
+      PlaybackOrderMode.linearFavorite => l10n.playbackOrderLinearFavorite,
+      PlaybackOrderMode.shuffledFavorite => l10n.randomShuffleFavorite,
     };
   }
 }
@@ -124,6 +131,7 @@ class _PlaybackModeIcon extends StatelessWidget {
       PlaybackOrderScope.all => null,
       PlaybackOrderScope.album => TablerIcons.disc,
       PlaybackOrderScope.artist => TablerIcons.user,
+      PlaybackOrderScope.favorite => TablerIcons.heart,
     };
 
     if (badge == null) return Icon(base);

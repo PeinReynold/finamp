@@ -5,6 +5,7 @@ import 'package:finamp/components/AlbumScreen/download_button.dart';
 import 'package:finamp/components/AlbumScreen/fast_scroll_overlay.dart';
 import 'package:finamp/components/AlbumScreen/playlist_edit_button.dart';
 import 'package:finamp/components/AlbumScreen/track_list_tile.dart';
+import 'package:finamp/components/global_snackbar.dart';
 import 'package:finamp/components/MusicScreen/item_wrapper.dart';
 import 'package:finamp/components/MusicScreen/music_screen_tab_view.dart';
 import 'package:finamp/components/favorite_button.dart';
@@ -12,6 +13,7 @@ import 'package:finamp/components/finamp_app_bar_back_button.dart';
 import 'package:finamp/components/finamp_section_header.dart';
 import 'package:finamp/components/padded_custom_scrollview.dart';
 import 'package:finamp/extensions/localizations.dart';
+import 'package:finamp/services/current_album_image_provider.dart';
 import 'package:finamp/menus/album_menu.dart';
 import 'package:finamp/menus/components/icon_button_with_semantics.dart';
 import 'package:finamp/menus/components/overflow_menu_button.dart';
@@ -66,6 +68,80 @@ class _AlbumScreenContentState extends ConsumerState<AlbumScreenContent> {
   /// track list (see [FastScrollOverlay]).
   final ScrollController _scrollController = ScrollController();
 
+  /// Optional in-list search. Only shown for playlists; the query filters the
+  /// displayed tracks (and the queue built from them) case-insensitively by
+  /// title, album and first artist.
+  final TextEditingController _searchController = TextEditingController();
+  final GlobalKey _searchBoxKey = GlobalKey();
+  String _searchQuery = "";
+  bool _searchVisible = false;
+
+  bool _matchesSearch(BaseItemDto item, String query) {
+    if (item.name?.toLowerCase().contains(query) ?? false) return true;
+    if (item.album?.toLowerCase().contains(query) ?? false) return true;
+    if (item.artists?.any((a) => a.toLowerCase().contains(query)) ?? false) return true;
+    return false;
+  }
+
+  /// Scrolls the track list so the currently playing item sits near the
+  /// vertical centre of the viewport. Works with the album-section headers
+  /// because every section's height is accounted for while walking down to
+  /// the target index.
+  void _scrollToCurrentTrack({
+    required List<BaseItemDto> children,
+    required List<List<BaseItemDto>> sections,
+    required double headerHeight,
+  }) {
+    if (!_scrollController.hasClients) return;
+    final currentId = ref.read(currentTrackProvider).valueOrNull?.baseItemId.raw;
+    if (currentId == null) {
+      GlobalSnackbar.message((context) => context.l10n.locateCurrentTrackNotFound);
+      return;
+    }
+
+    final itemExtent = TrackListItemTile.defaultTileHeight + TrackListItemTile.defaultTitleGap;
+    final viewportHeight = _scrollController.position.viewportDimension;
+
+    double offset = headerHeight.toDouble();
+    bool found = false;
+
+    // Section headers are only rendered when there is more than one section
+    // (see the sliver build below), so mirror that condition here.
+    if (sections.length > 1) {
+      // Each section has an "Album | Artist" header (~40px) before its tracks.
+      for (final section in sections) {
+        offset += 40.0;
+        for (final track in section) {
+          if (track.id.raw == currentId) {
+            found = true;
+            break;
+          }
+          offset += itemExtent;
+        }
+        if (found) break;
+      }
+    } else {
+      for (final track in children) {
+        if (track.id.raw == currentId) {
+          found = true;
+          break;
+        }
+        offset += itemExtent;
+      }
+    }
+
+    if (!found || !_scrollController.hasClients) {
+      GlobalSnackbar.message((context) => context.l10n.locateCurrentTrackNotFound);
+      return;
+    }
+
+    final target = (offset + itemExtent / 2 - viewportHeight / 2).clamp(
+      0.0,
+      _scrollController.position.maxScrollExtent,
+    );
+    _scrollController.animateTo(target, duration: const Duration(milliseconds: 350), curve: Curves.easeOut);
+  }
+
   @override
   void initState() {
     if (widget.genreFilter != null) {
@@ -83,6 +159,7 @@ class _AlbumScreenContentState extends ConsumerState<AlbumScreenContent> {
   void dispose() {
     _listener?.cancel();
     _scrollController.dispose();
+    _searchController.dispose();
     super.dispose();
   }
 
@@ -101,8 +178,19 @@ class _AlbumScreenContentState extends ConsumerState<AlbumScreenContent> {
     final (allTracks, playableTracks) = tracksAsync.valueOrNull ?? (null, null);
     final isLoading = allTracks == null;
 
-    final displayChildren = allTracks ?? [];
-    final queueChildren = playableTracks ?? [];
+    final allDisplayChildren = allTracks ?? [];
+    final allQueueChildren = playableTracks ?? [];
+
+    // Search filters both the displayed rows and the queue built from them,
+    // so playing a search result stays within the filtered set.
+    final query = _searchQuery.trim().toLowerCase();
+    final searching = parentIsPlaylist && query.isNotEmpty;
+    final displayChildren = searching
+        ? allDisplayChildren.where((item) => _matchesSearch(item, query)).toList()
+        : allDisplayChildren;
+    final queueChildren = searching
+        ? allQueueChildren.where((item) => _matchesSearch(item, query)).toList()
+        : allQueueChildren;
 
     void onDelete(BaseItemDto item) {
       // This is pretty inefficient (has to search through whole list) but
@@ -207,13 +295,58 @@ class _AlbumScreenContentState extends ConsumerState<AlbumScreenContent> {
                 builder: (context, constraints) {
                   final maxActions = constraints.crossAxisExtent ~/ 48.0;
                   final actions = [
-                    if (maxActions >= 9 &&
+                    if (parentIsPlaylist && !isLoading)
+                      IconButton(
+                        tooltip: context.l10n.search,
+                        icon: Icon(_searchVisible ? Icons.search_off : Icons.search),
+                        onPressed: () {
+                          setState(() {
+                            _searchVisible = !_searchVisible;
+                            if (!_searchVisible && _searchQuery.isNotEmpty) {
+                              _searchController.clear();
+                              _searchQuery = "";
+                            }
+                          });
+                          // Reveal the search field immediately instead of
+                          // making the user scroll back to the top.
+                          if (_searchVisible) {
+                            WidgetsBinding.instance.addPostFrameCallback((_) {
+                              final ctx = _searchBoxKey.currentContext;
+                              if (ctx != null) {
+                                Scrollable.ensureVisible(
+                                  ctx,
+                                  duration: const Duration(milliseconds: 250),
+                                  curve: Curves.easeOut,
+                                  alignment: 0.0,
+                                );
+                              }
+                            });
+                          }
+                        },
+                      ),
+                    if (parentIsPlaylist && !isLoading)
+                      IconButton(
+                        tooltip: context.l10n.locateCurrentTrack,
+                        icon: const Icon(Icons.my_location),
+                        onPressed: () => _scrollToCurrentTrack(
+                          children: displayChildren,
+                          sections: childrenPerAlbum,
+                          headerHeight: kToolbarHeight +
+                              125 +
+                              18 +
+                              100 +
+                              SortAndFilterRow.height +
+                              10 +
+                              (_searchVisible ? 56.0 : 0.0),
+                        ),
+                      ),
+                    if (maxActions >= 11 &&
                         parentIsPlaylist &&
                         !ref.watch(finampSettingsProvider.isOffline) &&
                         ref.watch(canEditPlaylistProvider(widget.parent)))
                       PlaylistEditButton(playlist: widget.parent),
                     FavoriteButton(item: widget.parent, visualDensity: VisualDensity.standard),
-                    if (maxActions >= 8 && !isLoading)
+                    if (maxActions >= 10 && !isLoading)
                       DownloadButton(
                         item: downloadStub,
                         children: displayChildren,
@@ -246,6 +379,23 @@ class _AlbumScreenContentState extends ConsumerState<AlbumScreenContent> {
                   );
                 },
               ),
+              if (parentIsPlaylist && _searchVisible && !isLoading)
+                SliverToBoxAdapter(
+                  key: _searchBoxKey,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16.0, 8.0, 16.0, 4.0),
+                    child: TextField(
+                      controller: _searchController,
+                      onChanged: (value) => setState(() => _searchQuery = value),
+                      decoration: InputDecoration(
+                        hintText: context.l10n.search,
+                        prefixIcon: const Icon(Icons.search),
+                        isDense: true,
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12.0)),
+                      ),
+                    ),
+                  ),
+                ),
               if (!isLoading && parentIsPlaylist && childrenPerAlbum.length > 1)
                 // Playlists edited album-by-album: add an "Album | Artist ───"
                 // header at each album change (keeps the original track order).

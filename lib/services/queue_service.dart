@@ -42,31 +42,36 @@ import '../models/music_slices.dart';
 enum OversizedSavedQueueHandling { abort, truncate, loadFully }
 
 /// The metadata scope a persistent playback order mode matches on.
-enum PlaybackOrderScope { all, album, artist }
+enum PlaybackOrderScope { all, album, artist, favorite }
 
-/// The six persistent playback modes offered by the player-screen order
+/// The eight persistent playback modes offered by the player-screen order
 /// button. Each combines a shuffle order with a metadata scope.
 enum PlaybackOrderMode {
   linearAll,
   shuffledAll,
-  shuffledAlbum,
-  shuffledArtist,
   linearAlbum,
-  linearArtist;
+  shuffledAlbum,
+  linearArtist,
+  shuffledArtist,
+  linearFavorite,
+  shuffledFavorite;
 
   PlaybackOrderScope get scope => switch (this) {
     PlaybackOrderMode.linearAll || PlaybackOrderMode.shuffledAll => PlaybackOrderScope.all,
-    PlaybackOrderMode.shuffledAlbum || PlaybackOrderMode.linearAlbum => PlaybackOrderScope.album,
-    PlaybackOrderMode.shuffledArtist || PlaybackOrderMode.linearArtist => PlaybackOrderScope.artist,
+    PlaybackOrderMode.linearAlbum || PlaybackOrderMode.shuffledAlbum => PlaybackOrderScope.album,
+    PlaybackOrderMode.linearArtist || PlaybackOrderMode.shuffledArtist => PlaybackOrderScope.artist,
+    PlaybackOrderMode.linearFavorite || PlaybackOrderMode.shuffledFavorite => PlaybackOrderScope.favorite,
   };
 
   FinampPlaybackOrder get order => switch (this) {
     PlaybackOrderMode.linearAll ||
     PlaybackOrderMode.linearAlbum ||
-    PlaybackOrderMode.linearArtist => FinampPlaybackOrder.linear,
+    PlaybackOrderMode.linearArtist ||
+    PlaybackOrderMode.linearFavorite => FinampPlaybackOrder.linear,
     PlaybackOrderMode.shuffledAll ||
     PlaybackOrderMode.shuffledAlbum ||
-    PlaybackOrderMode.shuffledArtist => FinampPlaybackOrder.shuffled,
+    PlaybackOrderMode.shuffledArtist ||
+    PlaybackOrderMode.shuffledFavorite => FinampPlaybackOrder.shuffled,
   };
 }
 
@@ -77,6 +82,8 @@ PlaybackOrderMode _modeFor(PlaybackOrderScope scope, FinampPlaybackOrder order) 
   (PlaybackOrderScope.album, FinampPlaybackOrder.shuffled) => PlaybackOrderMode.shuffledAlbum,
   (PlaybackOrderScope.artist, FinampPlaybackOrder.linear) => PlaybackOrderMode.linearArtist,
   (PlaybackOrderScope.artist, FinampPlaybackOrder.shuffled) => PlaybackOrderMode.shuffledArtist,
+  (PlaybackOrderScope.favorite, FinampPlaybackOrder.linear) => PlaybackOrderMode.linearFavorite,
+  (PlaybackOrderScope.favorite, FinampPlaybackOrder.shuffled) => PlaybackOrderMode.shuffledFavorite,
 };
 
 /// A track queueing service for Finamp.
@@ -773,10 +780,27 @@ class QueueService {
       return (items: items, order: mode.order, startingIndex: startingIndex);
     }
 
+    // Favorite scope narrows the current list to starred items. Unlike the
+    // album/artist scopes it needs no anchor key — the filter is the item's
+    // own "isFavorite" flag. If the tapped track is itself starred we keep it
+    // as the starting point, otherwise start from the first starred item.
+    if (mode.scope == PlaybackOrderScope.favorite) {
+      final matched = items.where((item) => item.userData?.isFavorite ?? false).toList();
+      if (matched.isEmpty) {
+        return (items: items, order: mode.order, startingIndex: startingIndex);
+      }
+      final anchorIndex = matched.indexWhere((item) => item.id == anchor.id);
+      return (
+        items: matched,
+        order: mode.order,
+        startingIndex: anchorIndex >= 0 ? anchorIndex : 0,
+      );
+    }
+
     final String? key = switch (mode.scope) {
       PlaybackOrderScope.album => anchor.album,
       PlaybackOrderScope.artist => anchor.artists?.firstOrNull,
-      PlaybackOrderScope.all => null,
+      PlaybackOrderScope.all || PlaybackOrderScope.favorite => null,
     };
     if (key == null || key.isEmpty) {
       return (items: items, order: mode.order, startingIndex: startingIndex);
@@ -787,7 +811,7 @@ class QueueService {
           (item) => switch (mode.scope) {
             PlaybackOrderScope.album => item.album == key,
             PlaybackOrderScope.artist => item.artists?.firstOrNull == key,
-            PlaybackOrderScope.all => true,
+            PlaybackOrderScope.all || PlaybackOrderScope.favorite => true,
           },
         )
         .toList();
@@ -1700,63 +1724,112 @@ class QueueService {
     }
   }
 
-  /// Applies one of the six persistent playback modes. The mode is stored and
+  /// Applies one of the persistent playback modes. The mode is stored and
   /// survives restarts; the player-screen icon reflects it until the user
-  /// picks a different one. For album/artist scopes the current queue is
-  /// filtered to tracks matching the currently playing track's metadata and
-  /// rebuilt with the mode's order.
+  /// picks a different one.
   ///
-  /// Returns the number of matched tracks for album/artist scopes (0 means no
-  /// current track / no match, -1 means the queue was empty), or 1 for the
-  /// "all" scope where no filtering is needed.
+  /// The mode takes effect immediately on the current queue:
+  ///  - "all" scopes only shuffle/unshuffle the existing queue in place, so
+  ///    the current track keeps playing without a rebuild.
+  ///  - album/artist scopes rebuild the queue to the matching tracks but keep
+  ///    the currently playing track as the starting point (same seek
+  ///    position, same play/pause state) so switching never interrupts it.
+  ///  - favorite scopes rebuild the queue to starred tracks and jump to the
+  ///    nearest starred track at or after the current one.
+  ///
+  /// Returns the number of matched tracks (0 = no current track / no match,
+  /// -1 = empty queue, 1 = "all" scope where no filtering is needed).
   Future<int> applyPlaybackOrderMode(PlaybackOrderMode mode) async {
     _playbackOrderMode = mode;
     _playbackOrderModeStream.add(mode);
     unawaited(_persistPlaybackOrderMode(mode));
 
-    // Changing the playback order must not interrupt the track that is
-    // currently playing. setPlaybackOrder only reorders the existing native
-    // queue (shuffle/unshuffle) in place and keeps playback going; it does not
-    // clear the queue or start a new track. The album/artist scope is applied
-    // when a track is next picked from a list (see _applyPlaybackModeToStart),
-    // so switching the mode here never rebuilds the queue mid-song.
-    await setPlaybackOrder(mode.order);
-
-    if (mode.scope == PlaybackOrderScope.all) return 1;
-
     final queueInfo = getQueue();
-    final current = queueInfo.currentTrack?.baseItem;
-    if (current == null) return -1;
+    final currentItem = queueInfo.currentTrack?.baseItem;
 
-    final String? key;
+    // "all" scope: keep the whole queue, just reorder in place.
+    if (mode.scope == PlaybackOrderScope.all || currentItem == null) {
+      await setPlaybackOrder(mode.order);
+      return currentItem == null ? -1 : 1;
+    }
+
+    final allItems = queueInfo.fullQueue.map((q) => q.baseItem).toList();
+    final currentId = currentItem.id;
+
+    final List<jellyfin_models.BaseItemDto> matched;
+    int startIndex;
+    Duration? seekPosition;
+    bool keepPlaying;
+
     switch (mode.scope) {
       case PlaybackOrderScope.all:
+        // handled above
         return 1;
+
       case PlaybackOrderScope.album:
-        key = current.album;
-        break;
       case PlaybackOrderScope.artist:
-        key = current.artists?.firstOrNull;
+        final key = mode.scope == PlaybackOrderScope.album
+            ? currentItem.album
+            : currentItem.artists?.firstOrNull;
+        if (key == null || key.isEmpty) {
+          await setPlaybackOrder(mode.order);
+          return 0;
+        }
+        matched = allItems
+            .where(
+              (item) => mode.scope == PlaybackOrderScope.album
+                  ? item.album == key
+                  : item.artists?.firstOrNull == key,
+            )
+            .toList();
+        startIndex = matched.indexWhere((item) => item.id == currentId);
+        if (startIndex < 0) {
+          // Current track has no matching metadata; leave the queue intact
+          // rather than risk jumping to an unrelated track.
+          await setPlaybackOrder(mode.order);
+          return 0;
+        }
+        // Keep the current track playing from its current position.
+        seekPosition = _audioHandler.playbackPosition;
+        keepPlaying = !_audioHandler.paused;
+        break;
+
+      case PlaybackOrderScope.favorite:
+        matched = allItems.where((item) => item.userData?.isFavorite ?? false).toList();
+        if (matched.isEmpty) {
+          await setPlaybackOrder(mode.order);
+          return 0;
+        }
+        // Jump to the nearest starred track at or after the current one.
+        jellyfin_models.BaseItemDto anchor;
+        final currentPos = allItems.indexWhere((item) => item.id == currentId);
+        jellyfin_models.BaseItemDto? found;
+        for (int i = currentPos < 0 ? 0 : currentPos; i < allItems.length; i++) {
+          if (allItems[i].userData?.isFavorite ?? false) {
+            found = allItems[i];
+            break;
+          }
+        }
+        anchor = found ?? matched.first;
+        startIndex = matched.indexWhere((item) => item.id == anchor.id);
+        // Favorite mode explicitly switches to that track from the start.
+        seekPosition = Duration.zero;
+        keepPlaying = true;
         break;
     }
-    if (key == null || key.isEmpty) return 0;
 
-    bool matches(jellyfin_models.BaseItemDto item) {
-      switch (mode.scope) {
-        case PlaybackOrderScope.all:
-          return true;
-        case PlaybackOrderScope.album:
-          return item.album == key;
-        case PlaybackOrderScope.artist:
-          return item.artists?.firstOrNull == key;
-      }
-    }
-
-    final matchedItems = queueInfo.fullQueue.map((q) => q.baseItem).where(matches).toList();
-    _queueServiceLogger.info(
-      "Applied playback order mode ${mode.name}: ${matchedItems.length} tracks matched '$key' (queue left intact to avoid interrupting playback)",
+    await _replaceWholeQueue(
+      itemList: matched,
+      source: queueInfo.source,
+      order: mode.order,
+      initialIndex: startIndex,
+      initialSeekPosition: seekPosition,
+      beginPlaying: keepPlaying,
     );
-    return matchedItems.length;
+    _queueServiceLogger.info(
+      "Applied playback order mode ${mode.name}: rebuilt queue with ${matched.length} tracks from index $startIndex",
+    );
+    return matched.length;
   }
 
   void toggleLoopMode() {
